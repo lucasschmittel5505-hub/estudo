@@ -4,12 +4,36 @@
  */
 import { openDB, type IDBPDatabase } from 'idb';
 
-import type { Stroke } from '../annotations/model';
+import type { Annotation } from '../annotations/model';
+import type { WriteMode } from '../annotations/pdfAnnotations';
 import { RECENT_CACHE_LIMIT } from '../config';
 
 export type RootFolder = { id: string; name: string };
 
-export type ViewState = { page: number; zoom: number; offsetInPage: number; updatedAt: number };
+export type ViewState = {
+  page: number;
+  zoom: number;
+  offsetInPage: number;
+  updatedAt: number;
+  /** Total de páginas, para mostrar o progresso de leitura na biblioteca. */
+  pageCount?: number;
+  /** Página mais adiantada já alcançada. */
+  furthestPage?: number;
+};
+
+/** Um PDF aberto recentemente ou favoritado (para Recentes e Favoritos). */
+export type FileRef = {
+  id: string;
+  name: string;
+  parentId: string;
+  modifiedTime: string;
+  thumbnailLink?: string;
+  size?: number;
+  openedAt?: number;
+};
+
+/** Cor e ícone escolhidos para uma pasta (só no app). */
+export type FolderStyle = { color: string; icon: string };
 
 export type CachedFile = { fileId: string; modifiedTime: string; bytes: Uint8Array; lastOpened: number };
 
@@ -22,7 +46,11 @@ export type PendingSave = {
   parentId: string;
   /** Versão do Drive sobre a qual as anotações foram feitas. */
   baseModifiedTime: string;
-  strokes: Stroke[];
+  /** Conjunto completo de anotações do app neste PDF (ou só as novas, no modo append). */
+  annotations: Annotation[];
+  mode: WriteMode;
+  /** Sobe a cada mudança; se mudou durante um envio, a cópia local continua. */
+  revision: number;
   status: PendingStatus;
   lastError?: string;
   updatedAt: number;
@@ -93,7 +121,7 @@ export class LocalStore {
   }
 
   async getPending(fileId: string): Promise<PendingSave | undefined> {
-    return (await this.db.get('pending', fileId)) as PendingSave | undefined;
+    return migratePending((await this.db.get('pending', fileId)) as PendingSave | LegacyPending | undefined);
   }
 
   async putPending(save: PendingSave): Promise<void> {
@@ -105,6 +133,63 @@ export class LocalStore {
   }
 
   async listPending(): Promise<PendingSave[]> {
-    return (await this.db.getAll('pending')) as PendingSave[];
+    return ((await this.db.getAll('pending')) as (PendingSave | LegacyPending)[]).map((p) => migratePending(p)!);
   }
+
+  // ----- Biblioteca: recentes, favoritos, estilos das pastas -----
+
+  async getRecents(): Promise<FileRef[]> {
+    return ((await this.db.get('kv', 'recents')) as FileRef[] | undefined) ?? [];
+  }
+
+  async touchRecent(file: FileRef): Promise<void> {
+    const list = (await this.getRecents()).filter((f) => f.id !== file.id);
+    list.unshift({ ...file, openedAt: Date.now() });
+    await this.db.put('kv', list.slice(0, 30), 'recents');
+  }
+
+  async getFavorites(): Promise<FileRef[]> {
+    return ((await this.db.get('kv', 'favorites')) as FileRef[] | undefined) ?? [];
+  }
+
+  async toggleFavorite(file: FileRef): Promise<boolean> {
+    const list = await this.getFavorites();
+    const exists = list.some((f) => f.id === file.id);
+    const next = exists ? list.filter((f) => f.id !== file.id) : [file, ...list];
+    await this.db.put('kv', next, 'favorites');
+    return !exists;
+  }
+
+  async getFolderStyles(): Promise<Record<string, FolderStyle>> {
+    return ((await this.db.get('kv', 'folderStyles')) as Record<string, FolderStyle> | undefined) ?? {};
+  }
+
+  async setFolderStyle(folderId: string, style: FolderStyle): Promise<void> {
+    const all = await this.getFolderStyles();
+    all[folderId] = style;
+    await this.db.put('kv', all, 'folderStyles');
+  }
+
+  async getAllViews(): Promise<Record<string, ViewState>> {
+    const keys = (await this.db.getAllKeys('view')) as string[];
+    const values = (await this.db.getAll('view')) as ViewState[];
+    return Object.fromEntries(keys.map((k, i) => [k, values[i]]));
+  }
+}
+
+/** Formato da etapa 1: só traços de caneta novos. */
+type LegacyPending = Omit<PendingSave, 'annotations' | 'mode' | 'revision'> & {
+  strokes: { id: string; page: number; color: string; width: number; points: { x: number; y: number; pressure: number }[]; createdAt: number }[];
+};
+
+function migratePending(p: PendingSave | LegacyPending | undefined): PendingSave | undefined {
+  if (!p) return undefined;
+  if ('annotations' in p) return p;
+  const { strokes, ...rest } = p;
+  return {
+    ...rest,
+    annotations: strokes.map((s) => ({ ...s, kind: 'ink', tool: 'pen' }) as Annotation),
+    mode: 'append',
+    revision: 1,
+  };
 }

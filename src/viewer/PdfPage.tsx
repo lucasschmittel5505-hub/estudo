@@ -5,11 +5,12 @@
  * a menos que "desenhar com o dedo" esteja ligado (útil no iPhone).
  */
 import { memo, useEffect, useRef, useState } from 'react';
-import type { PDFPageProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { AnnotationMode, type PDFPageProxy, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
-import type { InkPoint, Stroke } from '../annotations/model';
+import type { DocumentStore } from '../annotations/documentStore';
+import type { InkAnnotation, InkPoint } from '../annotations/model';
 import { Streamliner } from '../annotations/smoothing';
-import type { InkStore } from './inkStore';
+import { drawAnnotation } from './canvasRender';
 import type { PageSize, PDFDocumentProxy } from './pdfjs';
 
 /** Limites de pixels por canvas: o Safari do iPad derruba a página se passar muito da memória. */
@@ -26,11 +27,13 @@ type Props = {
   scale: number;
   top: number;
   left: number;
-  ink: InkStore;
+  ink: DocumentStore;
   pen: PenSettings;
   fingerDraw: boolean;
   /** Durante o gesto de pinça, não renderiza de novo (só estica a imagem). */
   suspended: boolean;
+  /** Muda quando as anotações do app passam a ser escondidas do pdf.js (redesenha a página). */
+  hiddenVersion: number;
 };
 
 function capScale(size: PageSize, wanted: number, maxPixels: number) {
@@ -65,7 +68,7 @@ function drawStroke(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }
   ctx.stroke();
 }
 
-function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw, suspended }: Props) {
+function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw, suspended, hiddenVersion }: Props) {
   const cssW = size.width * scale;
   const cssH = size.height * scale;
   const holderRef = useRef<HTMLDivElement>(null);
@@ -95,7 +98,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
         canvas.className = 'page-image';
-        task = page.render({ canvas, viewport });
+        task = page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE_STORAGE });
         try {
           await task.promise;
         } catch {
@@ -121,7 +124,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
       window.clearTimeout(timer);
       task?.cancel();
     };
-  }, [page, scale, suspended, size]);
+  }, [page, scale, suspended, size, hiddenVersion]);
 
   // Ao sair da tela, libera a memória das imagens.
   useEffect(() => {
@@ -154,13 +157,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
       ctx.clearRect(0, 0, w, h);
       ctx.setTransform(k, 0, 0, k, 0, 0);
       const vp = page.getViewport({ scale });
-      for (const s of ink.forPage(index)) {
-        const pts = s.points.map((p) => {
-          const [x, y] = vp.convertToViewportPoint(p.x, p.y) as [number, number];
-          return { x, y };
-        });
-        drawStroke(ctx, pts, s.width * scale, s.color);
-      }
+      const toCss = (p: { x: number; y: number }) => {
+        const [x, y] = vp.convertToViewportPoint(p.x, p.y) as [number, number];
+        return { x, y };
+      };
+      for (const a of ink.forPage(index)) drawAnnotation(ctx, a, toCss, scale);
     };
     if (!suspended) redraw();
     return ink.subscribePage(index, redraw);
@@ -256,15 +257,17 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
     if (tail) addPoint(tail);
     if (cur.frame) cancelAnimationFrame(cur.frame);
     active.current = null;
-    ink.add({
+    const stroke: InkAnnotation = {
       id: crypto.randomUUID(),
       page: index,
+      kind: 'ink',
       tool: 'pen',
       color: pen.color,
       width: pen.width,
       points: cur.points,
       createdAt: Date.now(),
-    } satisfies Stroke);
+    };
+    ink.add(stroke);
     // O traço já foi desenhado na camada de tinta; limpa a camada viva.
     const live = liveRef.current;
     live?.getContext('2d')?.clearRect(0, 0, live.width, live.height);

@@ -13,7 +13,8 @@ import type { Services } from '../services';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult, SaveTarget } from '../sync/saveService';
 import { Icon } from '../ui/Icon';
-import { InkStore } from './inkStore';
+import { DocumentStore } from '../annotations/documentStore';
+import { extractInWorker } from '../workers/pdfWorkerClient';
 import { PdfPage, type PenSettings } from './PdfPage';
 import { loadPdf, readPageSizes, type PageSize, type PDFDocumentProxy } from './pdfjs';
 
@@ -39,7 +40,11 @@ type Props = {
   onClose: (lastSave: Promise<FlushResult | null>) => void;
 };
 
-type Loaded = { doc: PDFDocumentProxy; sizes: PageSize[]; ink: InkStore };
+type Loaded = { doc: PDFDocumentProxy; sizes: PageSize[]; ink: DocumentStore };
+
+let lastRevision = 0;
+/** Número sempre crescente, para o salvamento saber se algo mudou durante um envio. */
+const nextRevision = () => (lastRevision = Math.max(Date.now(), lastRevision + 1));
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -56,6 +61,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' });
   const [gotoOpen, setGotoOpen] = useState(false);
   const [, forceRender] = useState(0);
+  const [hiddenVersion, setHiddenVersion] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -80,7 +86,17 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
           parentId: opened.parentId,
           baseModifiedTime: pending?.baseModifiedTime ?? opened.modifiedTime,
         };
-        if (alive) setLoaded({ doc, sizes, ink: new InkStore(pending?.strokes ?? []) });
+        const fullPending = pending?.mode === 'replace';
+        const ink = new DocumentStore(pending?.annotations ?? [], fullPending);
+        if (!alive) return;
+        setLoaded({ doc, sizes, ink });
+        // Anotações antigas do app: lidas em segundo plano, sem travar a abertura.
+        void extractInWorker(opened.bytes).then((found) => {
+          if (!alive) return;
+          if (!fullPending) ink.loadExisting(found.map((f) => f.annotation));
+          hideAppAnnotations(doc!, found.map((f) => f.ref).filter((r): r is string => !!r));
+          if (found.length) setHiddenVersion((v) => v + 1);
+        });
       } catch (err) {
         if (!alive) return;
         setLoadError(err instanceof AuthError ? 'Sua sessão do Google expirou. Volte e entre de novo.' : String((err as Error).message ?? err));
@@ -319,10 +335,12 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
   useEffect(() => loaded?.ink.subscribe(() => forceRender((n) => n + 1)), [loaded]);
 
   // Salvamento automático no aparelho.
+  const savedRevision = useRef(0);
   const saveLocal = useCallback(async () => {
-    if (!loaded || !target.current || !loaded.ink.dirty) return;
-    loaded.ink.dirty = false;
-    await saver.saveDraft(target.current, loaded.ink.pending());
+    if (!loaded || !target.current || savedRevision.current === loaded.ink.revision) return;
+    savedRevision.current = loaded.ink.revision;
+    const ink = loaded.ink;
+    await saver.saveDraft(target.current, ink.all(), ink.complete ? 'replace' : 'append', nextRevision());
     setStatus((s) => (s.kind === 'sending' ? s : { kind: 'local' }));
   }, [loaded, saver]);
 
@@ -335,11 +353,9 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
     (res: FlushResult) => {
       if (!loaded || !target.current) return;
       if (res.kind === 'saved') {
-        loaded.ink.markCommitted(res.uploadedIds);
         target.current = { ...target.current, baseModifiedTime: res.file.modifiedTime };
         setStatus({ kind: 'sent' });
       } else if (res.kind === 'conflict') {
-        loaded.ink.markCommitted(res.uploadedIds);
         // Daqui em diante as anotações desta sessão vão para a cópia de conflito.
         target.current = {
           fileId: res.file.id,
@@ -362,7 +378,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
   /** Salva no aparelho e envia ao Drive. */
   const saveAndUpload = useCallback(async (): Promise<FlushResult | null> => {
     if (!loaded || !target.current) return null;
-    if (loaded.ink.dirty) await saveLocal();
+    await saveLocal();
     if (!(await store.getPending(target.current.fileId))) return null;
     setStatus({ kind: 'sending' });
     const res = await saver.flush(target.current.fileId);
@@ -484,6 +500,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
                   pen={PEN}
                   fingerDraw={fingerDraw}
                   suspended={pinching}
+                  hiddenVersion={hiddenVersion}
                 />
               );
             })}
@@ -492,6 +509,11 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       </div>
     </div>
   );
+}
+
+/** Esconde do pdf.js as anotações do app: o app as desenha por cima, editáveis. */
+function hideAppAnnotations(doc: PDFDocumentProxy, refs: string[]) {
+  for (const ref of refs) doc.annotationStorage.setValue(ref, { noView: true });
 }
 
 function StatusBadge({ status }: { status: SaveStatus }) {

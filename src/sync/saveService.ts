@@ -5,24 +5,28 @@
  * - A cópia local (PendingSave) só é apagada depois que o Drive confirma o envio.
  * - Se o PDF mudou no Drive desde que foi aberto, o original não é sobrescrito:
  *   o app cria "<nome> - conflito.pdf" na mesma pasta.
- * - Traços feitos durante um envio não se perdem: ficam para o próximo envio.
+ * - Mudanças feitas durante um envio não se perdem: ficam para o próximo envio.
  * - Só mexe em arquivos dentro das pastas escolhidas, e nunca apaga nada no Drive.
  */
-import type { Stroke } from '../annotations/model';
-import { embedStrokes } from '../annotations/pdfWriter';
+import type { Annotation } from '../annotations/model';
+import type { WriteMode } from '../annotations/pdfAnnotations';
 import type { DriveClient, DriveFile } from '../drive/driveClient';
 import type { ScopeGuard } from '../repo/scopeGuard';
-import type { LocalStore, PendingSave } from '../storage/localStore';
+import type { LocalStore } from '../storage/localStore';
 
 export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string };
 
 export type FlushResult =
   | { kind: 'nothing' }
-  | { kind: 'saved'; file: DriveFile; uploadedIds: string[] }
-  | { kind: 'conflict'; file: DriveFile; uploadedIds: string[] }
+  | { kind: 'saved'; file: DriveFile }
+  | { kind: 'conflict'; file: DriveFile }
   | { kind: 'error'; error: Error };
 
-export type Embedder = (pdf: Uint8Array, strokes: Stroke[]) => Promise<Uint8Array>;
+export type Writer = (pdf: Uint8Array, annotations: Annotation[], mode: WriteMode) => Promise<Uint8Array>;
+
+/** Carrega o gravador de PDF só quando precisa (a biblioteca abre mais leve). */
+const lazyWrite: Writer = async (pdf, annotations, mode) =>
+  (await import('../annotations/pdfAnnotations')).writeAnnotations(pdf, annotations, mode);
 
 export function conflictName(name: string): string {
   return `${name.replace(/\.pdf$/i, '')} - conflito.pdf`;
@@ -35,19 +39,20 @@ export class SaveService {
     private drive: DriveClient,
     private store: LocalStore,
     private guard: Pick<ScopeGuard, 'assertInside'>,
-    private embed: Embedder = embedStrokes,
+    private write: Writer = lazyWrite,
   ) {}
 
-  /** Salva no aparelho as anotações ainda não enviadas. */
-  async saveDraft(target: SaveTarget, strokes: Stroke[]): Promise<void> {
+  /** Salva no aparelho o estado atual das anotações do app neste PDF. */
+  async saveDraft(target: SaveTarget, annotations: Annotation[], mode: WriteMode, revision: number): Promise<void> {
     const existing = await this.store.getPending(target.fileId);
-    if (strokes.length === 0 && !existing) return;
     await this.store.putPending({
       fileId: target.fileId,
       name: target.name,
       parentId: target.parentId,
       baseModifiedTime: existing?.baseModifiedTime ?? target.baseModifiedTime,
-      strokes,
+      annotations,
+      mode,
+      revision,
       status: existing?.status === 'uploading' ? 'uploading' : 'draft',
       lastError: existing?.lastError,
       updatedAt: Date.now(),
@@ -75,11 +80,11 @@ export class SaveService {
   private async doFlush(fileId: string): Promise<FlushResult> {
     const pending = await this.store.getPending(fileId);
     if (!pending) return { kind: 'nothing' };
-    if (pending.strokes.length === 0) {
+    if (pending.mode === 'append' && pending.annotations.length === 0) {
       await this.store.deletePending(fileId);
       return { kind: 'nothing' };
     }
-    const uploadedIds = pending.strokes.map((s) => s.id);
+    const revision = pending.revision;
 
     try {
       await this.guard.assertInside(fileId);
@@ -93,18 +98,18 @@ export class SaveService {
       if (cached && cached.modifiedTime === pending.baseModifiedTime) base = cached.bytes;
       else base = await this.drive.download(fileId);
 
-      const output = await this.embed(base, pending.strokes);
+      const output = await this.write(base, pending.annotations, pending.mode);
 
       if (changedRemotely) {
         const copy = await this.drive.createFile(conflictName(pending.name), pending.parentId, output);
-        await this.finish(fileId, uploadedIds, null);
-        return { kind: 'conflict', file: copy, uploadedIds };
+        await this.finish(fileId, revision, null);
+        return { kind: 'conflict', file: copy };
       }
 
       const updated = await this.drive.updateContent(fileId, output);
       await this.store.putCachedFile({ fileId, modifiedTime: updated.modifiedTime, bytes: output });
-      await this.finish(fileId, uploadedIds, updated.modifiedTime);
-      return { kind: 'saved', file: updated, uploadedIds };
+      await this.finish(fileId, revision, updated.modifiedTime);
+      return { kind: 'saved', file: updated };
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       const current = await this.store.getPending(fileId);
@@ -116,26 +121,23 @@ export class SaveService {
   }
 
   /**
-   * Tira da cópia local só os traços que acabaram de ser enviados. Traços novos,
-   * feitos durante o envio, continuam pendentes sobre a nova versão do arquivo.
+   * Se nada mudou durante o envio, a cópia local some. Se mudou, ela continua,
+   * agora sobre a versão nova do arquivo (as gravações são idempotentes: regravar
+   * o mesmo conjunto não duplica nada).
    */
-  private async finish(fileId: string, uploadedIds: string[], newBase: string | null): Promise<void> {
+  private async finish(fileId: string, revision: number, newBase: string | null): Promise<void> {
     const current = await this.store.getPending(fileId);
     if (!current) return;
-    const sent = new Set(uploadedIds);
-    const remaining = current.strokes.filter((s) => !sent.has(s.id));
-    if (remaining.length === 0) {
+    if (current.revision === revision || newBase === null) {
       await this.store.deletePending(fileId);
       return;
     }
-    const next: PendingSave = {
+    await this.store.putPending({
       ...current,
-      strokes: remaining,
-      baseModifiedTime: newBase ?? current.baseModifiedTime,
+      baseModifiedTime: newBase,
       status: 'draft',
       lastError: undefined,
       updatedAt: Date.now(),
-    };
-    await this.store.putPending(next);
+    });
   }
 }
