@@ -109,9 +109,8 @@ input {
   padding-top: env(safe-area-inset-top);
   padding-left: max(12px, env(safe-area-inset-left));
   padding-right: max(12px, env(safe-area-inset-right));
-  background: var(--bar);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  backdrop-filter: saturate(180%) blur(20px);
+  /* Mesma cor da faixa do relógio do iPad: sem degrau nem sombra no topo. */
+  background: var(--bg);
 }
 
 .reader-bar {
