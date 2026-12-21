@@ -1,0 +1,7 @@
+node_modules
+dist
+public/pdfjs
+public/icons
+*.local
+.DS_Store
+.claude/settings.local.json
