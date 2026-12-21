@@ -29,12 +29,39 @@ describe('desfazer e refazer', () => {
     expect(store.revision).toBe(r0 + 2);
   });
 
-  it('anotações antigas do PDF entram sem virar passo de desfazer', () => {
+  it('anotações do PDF entram sem virar passo de desfazer', () => {
     const store = new DocumentStore([], false);
-    store.loadExisting([makeInk(0)]);
+    store.loadFromFile([makeInk(0)]);
     expect(store.complete).toBe(true);
     expect(store.canUndo()).toBe(false);
     expect(store.all()).toHaveLength(1);
+    expect(store.changes()).toEqual({ upserts: [], deletes: [] });
+  });
+
+  it('sabe exatamente o que mudou desde o arquivo do Drive', () => {
+    const store = new DocumentStore([], false);
+    const old = makeInk(0);
+    const gone = makeInk(0);
+    const foreign = { ...makeInk(0), id: 'ext:12R', foreign: 'Ink:1,2,3,4' };
+    store.loadFromFile([old, gone, foreign]);
+    const fresh = makeInk(1);
+    store.add(fresh);
+    store.remove([gone.id, foreign.id]);
+    const ch = store.changes();
+    expect(ch.upserts).toEqual([fresh]);
+    expect(ch.deletes).toEqual([{ id: gone.id }, { id: 'ext:12R', sig: 'Ink:1,2,3,4' }]);
+
+    store.markSynced(ch);
+    expect(store.changes()).toEqual({ upserts: [], deletes: [] });
+  });
+
+  it('mudanças guardadas no aparelho voltam por cima do arquivo', () => {
+    const store = new DocumentStore([], false);
+    const a = makeInk(0);
+    const b = makeInk(0);
+    store.loadFromFile([a], { upserts: [b], deletes: [{ id: a.id }] });
+    expect(store.all()).toEqual([b]);
+    expect(store.changes()).toEqual({ upserts: [b], deletes: [{ id: a.id }] });
   });
 
   it('avisa só a página afetada', () => {

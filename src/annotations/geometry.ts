@@ -55,6 +55,17 @@ export function annotationLines(a: Annotation): { paths: Pt[][]; closed: boolean
     }
     case 'tape':
       return { paths: [a.points], closed: false, reach: a.width / 2 };
+    case 'highlight':
+      return {
+        paths: a.rects.map((r) => [
+          { x: r[0], y: r[1] },
+          { x: r[2], y: r[1] },
+          { x: r[2], y: r[3] },
+          { x: r[0], y: r[3] },
+        ]),
+        closed: true,
+        reach: 0,
+      };
     case 'text': {
       const [x0, y0, x1, y1] = annotationBounds(a);
       return {
@@ -70,6 +81,7 @@ export function annotationLines(a: Annotation): { paths: Pt[][]; closed: boolean
 export function hitTest(a: Annotation, p: Pt, radius: number): boolean {
   if (!inBounds(p, annotationBounds(a), radius)) return false;
   if (a.kind === 'text') return true;
+  if (a.kind === 'highlight') return a.rects.some((r) => inBounds(p, r, radius));
   const filledShape = a.kind === 'shape' && a.fill && ['rect', 'ellipse', 'triangle'].includes(a.shape);
   const lines = annotationLines(a);
   for (const path of lines.paths) {

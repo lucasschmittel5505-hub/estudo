@@ -8,10 +8,9 @@ import { AuthError } from '../auth/googleAuth';
 import type { LibraryEntry } from '../repo/libraryRepository';
 import type { Services } from '../services';
 import { updateSettings, useSettings, type Settings } from '../settings/settings';
-import type { FileRef, FolderStyle, PendingSave, RootFolder, ViewState } from '../storage/localStore';
+import type { FileRef, PendingSave, RootFolder, ViewState } from '../storage/localStore';
 import { Icon } from '../ui/Icon';
-import { anchorOf, Menu, Popover, type Anchor, type MenuItem } from '../ui/Popover';
-import { COVER_COLORS, coverFor, coverStyle, patternFor } from './covers';
+import { anchorOf, Menu, type Anchor, type MenuItem } from '../ui/Popover';
 import { FolderPicker } from './FolderPicker';
 
 export type Crumb = { id: string; name: string };
@@ -77,7 +76,6 @@ export function LibraryScreen(props: Props) {
   const { repo, store, saver } = services;
   const settings = useSettings();
   const [roots, setRoots] = useState<RootFolder[]>([]);
-  const [styles, setStyles] = useState<Record<string, FolderStyle>>({});
   const [recents, setRecents] = useState<FileRef[]>([]);
   const [favorites, setFavorites] = useState<FileRef[]>([]);
   const [views, setViews] = useState<Record<string, ViewState>>({});
@@ -88,16 +86,14 @@ export function LibraryScreen(props: Props) {
   const [tick, setTick] = useState(0);
 
   const reloadLocal = useCallback(async () => {
-    const [r, s, rec, fav, v, p] = await Promise.all([
+    const [r, rec, fav, v, p] = await Promise.all([
       repo.roots(),
-      store.getFolderStyles(),
       store.getRecents(),
       store.getFavorites(),
       store.getAllViews(),
       store.listPending(),
     ]);
     setRoots(r);
-    setStyles(s);
     setRecents(rec);
     setFavorites(fav);
     setViews(v);
@@ -133,11 +129,6 @@ export function LibraryScreen(props: Props) {
     setFavorites(await store.getFavorites());
   };
 
-  const setColor = async (folderId: string, color: string) => {
-    await store.setFolderStyle(folderId, { color, icon: 'folder' });
-    setStyles(await store.getFolderStyles());
-  };
-
   const removeRoot = async (id: string) => {
     await repo.removeRoot(id);
     await reloadLocal();
@@ -150,7 +141,6 @@ export function LibraryScreen(props: Props) {
 
   const shared: Shared = {
     roots,
-    styles,
     views,
     favoriteIds,
     pendingIds,
@@ -158,7 +148,6 @@ export function LibraryScreen(props: Props) {
     settings,
     onOpen,
     toggleFavorite,
-    setColor,
   };
 
   const current = place.view === 'folder' ? place.trail[0]?.id : place.view;
@@ -167,10 +156,7 @@ export function LibraryScreen(props: Props) {
     <div className={drawer ? 'library drawer-open' : 'library'}>
       <aside className="sidebar" aria-label="Navegação">
         <div className="brand">
-          <span className="brand-mark">
-            <Icon name="book" size={20} />
-          </span>
-          <span className="brand-name">Margem.</span>
+          <span className="brand-name">Margem</span>
         </div>
 
         <nav className="side-group">
@@ -190,7 +176,7 @@ export function LibraryScreen(props: Props) {
           {roots.map((r) => (
             <SideItem
               key={r.id}
-              dot={coverFor(r.id, styles[r.id]?.color).line}
+              icon="folder"
               label={r.name}
               active={current === r.id}
               onClick={() => go({ view: 'folder', trail: [r] })}
@@ -235,7 +221,7 @@ export function LibraryScreen(props: Props) {
           <FileCollection
             {...shared}
             title="Recentes"
-            subtitle="Os últimos PDFs que você abriu, do mais novo ao mais antigo."
+            subtitle="Do mais recente ao mais antigo."
             files={recents}
             empty="Os PDFs que você abrir aparecem aqui."
           />
@@ -244,9 +230,9 @@ export function LibraryScreen(props: Props) {
           <FileCollection
             {...shared}
             title="Favoritos"
-            subtitle="Para marcar um PDF, toque em ⋯ embaixo da capa."
+            subtitle="Para marcar um PDF, toque em ⋯ ao lado do nome."
             files={favorites}
-            empty="Nenhum favorito ainda. Toque em ⋯ embaixo da capa de um PDF e escolha “Favoritar”."
+            empty="Nenhum favorito ainda. Toque em ⋯ ao lado do nome de um PDF e escolha “Favoritar”."
           />
         )}
         {place.view === 'folder' && (
@@ -270,7 +256,6 @@ export function LibraryScreen(props: Props) {
 
 type Shared = {
   roots: RootFolder[];
-  styles: Record<string, FolderStyle>;
   views: Record<string, ViewState>;
   favoriteIds: Set<string>;
   pendingIds: Set<string>;
@@ -278,14 +263,12 @@ type Shared = {
   settings: Settings;
   onOpen: (entry: PdfEntry, ctx: OpenContext) => void;
   toggleFavorite: (ref: FileRef) => Promise<void>;
-  setColor: (folderId: string, color: string) => Promise<void>;
 };
 
-function SideItem({ icon, dot, label, active, onClick }: { icon?: string; dot?: string; label: string; active?: boolean; onClick: () => void }) {
+function SideItem({ icon, label, active, onClick }: { icon: string; label: string; active?: boolean; onClick: () => void }) {
   return (
     <button className={active ? 'side-item active' : 'side-item'} onClick={onClick} aria-current={active ? 'page' : undefined}>
-      {icon && <Icon name={icon} size={18} />}
-      {dot && <span className="side-dot" style={{ background: dot }} />}
+      <Icon name={icon} size={19} />
       <span className="side-text">{label}</span>
     </button>
   );
@@ -303,43 +286,31 @@ function Home(
     onFolder: (r: RootFolder) => void;
   },
 ) {
-  const { roots, styles, recents, views, pending, sending, onSend, onAddFolder, onFolder, onOpen } = props;
-  const last = recents[0];
-  const lastView = last ? views[last.id] : undefined;
+  const { roots, recents, pending, sending, onSend, onAddFolder, onFolder } = props;
   const failed = pending.filter((p) => p.status === 'error');
+  const recentShown = recents.slice(0, 6);
 
   return (
     <>
       <header className="lib-header">
-        <div>
-          <h1 className="display">Minhas apostilas</h1>
-          <p className="lead">As pastas do Drive que você escolheu e o ponto onde parou em cada PDF.</p>
-        </div>
+        <h1 className="display">Biblioteca</h1>
         <div className="lib-actions">
-          <button className="primary-button" onClick={onAddFolder}>
+          <button className="secondary-button" onClick={onAddFolder}>
             <Icon name="plus" size={18} />
             Adicionar pasta
           </button>
         </div>
       </header>
 
-      {last && (
-        <section className="resume" aria-label="Continue de onde parou">
-          <div className="resume-text">
-            <p className="resume-label">Continue de onde parou</p>
-            <h2 className="resume-title">{bare(last.name)}</h2>
-            <p className="resume-meta">
-              {[progressText(lastView), last.openedAt ? `aberto ${when(last.openedAt)}` : null].filter(Boolean).join(', ')}
-            </p>
-            <button className="resume-button" onClick={() => onOpen(toEntry(last), { rootId: last.rootId, path: last.path ?? [] })}>
-              Continuar leitura
-            </button>
+      {recentShown.length > 0 && (
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">Recentes</h2>
           </div>
-          <div className="resume-art" aria-hidden="true">
-            <div className="resume-sheet back" />
-            <div className="resume-sheet">
-              <Thumb link={last.thumbnailLink} />
-            </div>
+          <div className="shelf">
+            {recentShown.map((f) => (
+              <PdfItem key={f.id} {...props} settings={{ ...props.settings, libraryView: 'grid' }} entry={toEntry(f)} ctx={{ rootId: f.rootId, path: f.path ?? [] }} />
+            ))}
           </div>
         </section>
       )}
@@ -364,8 +335,8 @@ function Home(
                   <span className="pending-name">{bare(p.name)}</span>
                   <span className="pending-meta">
                     {p.status === 'error'
-                      ? (p.lastError ?? 'O envio falhou. As anotações estão guardadas no iPad.')
-                      : 'Anotações guardadas no iPad, esperando para ir ao Drive.'}
+                      ? (p.lastError ?? 'O envio falhou. As anotações estão guardadas neste aparelho.')
+                      : 'Anotações guardadas neste aparelho, esperando para ir ao Drive.'}
                   </span>
                 </span>
               </li>
@@ -377,8 +348,7 @@ function Home(
 
       <section className="section">
         <div className="section-head">
-          <h2 className="section-title">Suas pastas</h2>
-          {roots.length > 0 && <span className="count">{roots.length}</span>}
+          <h2 className="section-title">Pastas</h2>
         </div>
         {roots.length === 0 ? (
           <div className="empty">
@@ -392,7 +362,7 @@ function Home(
         ) : (
           <div className="shelf">
             {roots.map((r) => (
-              <FolderCard key={r.id} id={r.id} name={r.name} color={styles[r.id]?.color} onClick={() => onFolder(r)} />
+              <FolderCard key={r.id} name={r.name} meta="Pasta do Drive" onClick={() => onFolder(r)} />
             ))}
           </div>
         )}
@@ -444,7 +414,7 @@ function FolderView(
     refreshKey: number;
   },
 ) {
-  const { repo, trail, onTrail, onNeedLogin, onRemoveRoot, refreshKey, styles, settings, openedAt, setColor } = props;
+  const { repo, trail, onTrail, onNeedLogin, onRemoveRoot, refreshKey, settings, openedAt } = props;
   const here = trail[trail.length - 1];
   const root = trail[0];
   const [entries, setEntries] = useState<LibraryEntry[] | null>(null);
@@ -453,7 +423,6 @@ function FolderView(
   const [reload, setReload] = useState(0);
   const [menu, setMenu] = useState<Anchor | null>(null);
   const [sortMenu, setSortMenu] = useState<Anchor | null>(null);
-  const [colorMenu, setColorMenu] = useState<Anchor | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -485,7 +454,6 @@ function FolderView(
     return { folders, pdfs };
   }, [entries, query, settings.librarySort, openedAt]);
 
-  const cover = coverFor(root.id, styles[root.id]?.color);
   const isRoot = trail.length === 1;
   const list = settings.libraryView === 'list';
   const path = trail.map((c) => c.name);
@@ -503,10 +471,7 @@ function FolderView(
               ))}
             </nav>
           )}
-          <h1 className="display with-dot">
-            <span className="title-dot" style={{ background: cover.line }} />
-            {here.name}
-          </h1>
+          <h1 className="display">{here.name}</h1>
         </div>
         <div className="lib-actions">
           <label className="search">
@@ -519,15 +484,13 @@ function FolderView(
               enterKeyHint="search"
             />
           </label>
-          <button className="icon-button framed" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Mais opções da pasta">
+          <button className="icon-button" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Mais opções da pasta">
             <Icon name="dots" />
           </button>
         </div>
       </header>
 
       <div className="section-head tools-row">
-        <h2 className="section-title">Nesta pasta</h2>
-        {shown && <span className="count">{shown.folders.length + shown.pdfs.length}</span>}
         <div className="push view-tools">
           <button className="chip-button" onClick={(e) => setSortMenu(anchorOf(e.currentTarget))}>
             <Icon name="sort" size={16} />
@@ -558,8 +521,8 @@ function FolderView(
           {shown.folders.map((f) =>
             list ? (
               <button key={f.id} className="row-item" onClick={() => onTrail([...trail, { id: f.id, name: f.name }])}>
-                <span className="row-folder" style={coverStyle(cover)}>
-                  <Icon name="folder" size={20} />
+                <span className="row-folder">
+                  <Icon name="folder" size={22} fill />
                 </span>
                 <span className="row-main">
                   <span className="row-name">{f.name}</span>
@@ -568,7 +531,7 @@ function FolderView(
                 <Icon name="chevron-right" size={16} />
               </button>
             ) : (
-              <FolderCard key={f.id} id={f.id} name={f.name} color={styles[root.id]?.color ?? cover.id} onClick={() => onTrail([...trail, { id: f.id, name: f.name }])} />
+              <FolderCard key={f.id} name={f.name} meta="Pasta" onClick={() => onTrail([...trail, { id: f.id, name: f.name }])} />
             ),
           )}
           {shown.pdfs.map((e) => (
@@ -585,7 +548,6 @@ function FolderView(
             { label: 'Atualizar', icon: 'refresh', onSelect: () => setReload((n) => n + 1) },
             ...(isRoot
               ? ([
-                  { label: 'Cor da pasta', icon: 'folder', onSelect: () => setColorMenu(menu) },
                   'divider',
                   { label: 'Tirar do app', icon: 'minus', danger: true, onSelect: () => onRemoveRoot(root.id) },
                 ] as (MenuItem | 'divider')[])
@@ -605,52 +567,39 @@ function FolderView(
           }))}
         />
       )}
-      {colorMenu && (
-        <Popover anchor={colorMenu} onClose={() => setColorMenu(null)} label="Cor da pasta">
-          <p className="pop-title">Cor da pasta</p>
-          <div className="cover-swatches">
-            {COVER_COLORS.map((c) => (
-              <button
-                key={c.id}
-                className={cover.id === c.id ? 'cover-swatch on' : 'cover-swatch'}
-                style={{ background: c.bg, borderColor: c.line }}
-                onClick={() => {
-                  void setColor(root.id, c.id);
-                  setColorMenu(null);
-                }}
-                aria-label={c.name}
-              />
-            ))}
-          </div>
-          <p className="pop-note">Só no app. Nada muda no Drive.</p>
-        </Popover>
-      )}
     </>
   );
 }
 
 // ---------------------------------------------------------------- Peças
 
-function FolderCard({ id, name, color, onClick }: { id: string; name: string; color?: string; onClick: () => void }) {
-  const c = coverFor(id, color);
+function FolderCard({ name, meta, onClick }: { name: string; meta: string; onClick: () => void }) {
   return (
-    <button className="folder-card" onClick={onClick} style={coverStyle(c)}>
-      <span className={`folder-cover pattern-${patternFor(id)}`}>
-        <span className="spine" />
-        <span className="folder-name">{name}</span>
+    <button className="folder-card" onClick={onClick}>
+      <span className="folder-cover">
+        <FolderArt />
       </span>
       <span className="card-caption">
         <span className="card-name">{name}</span>
-        <span className="card-meta">Pasta do Drive</span>
+        <span className="card-meta">{meta}</span>
       </span>
     </button>
   );
 }
 
+/** Pasta azul simples, como as do GoodNotes. */
+function FolderArt() {
+  return (
+    <svg className="folder-art" viewBox="0 0 120 92" aria-hidden="true">
+      <path d="M8 14a8 8 0 0 1 8-8h28l10 10h50a8 8 0 0 1 8 8v4H8z" className="folder-back" />
+      <rect x="8" y="24" width="104" height="62" rx="8" className="folder-front" />
+    </svg>
+  );
+}
+
 function PdfItem(props: Shared & { entry: PdfEntry; ctx: OpenContext }) {
-  const { entry, ctx, styles, views, favoriteIds, pendingIds, settings, onOpen, toggleFavorite } = props;
+  const { entry, ctx, views, favoriteIds, pendingIds, settings, onOpen, toggleFavorite } = props;
   const [menu, setMenu] = useState<Anchor | null>(null);
-  const c = coverFor(ctx.rootId, ctx.rootId ? styles[ctx.rootId]?.color : undefined);
   const view = views[entry.id];
   const fav = favoriteIds.has(entry.id);
   const meta = [progressText(view), pendingIds.has(entry.id) ? 'envio pendente' : `alterado ${when(entry.modifiedTime)}`]
@@ -665,7 +614,7 @@ function PdfItem(props: Shared & { entry: PdfEntry; ctx: OpenContext }) {
   const progress = view?.pageCount ? Math.min(1, ((view.furthestPage ?? view.page) + 1) / view.pageCount) : 0;
 
   return (
-    <div className={settings.libraryView === 'list' ? 'pdf-row' : 'pdf-card'} style={coverStyle(c)}>
+    <div className={settings.libraryView === 'list' ? 'pdf-row' : 'pdf-card'}>
       {settings.libraryView === 'list' ? (
         <>
           <button className="row-item" onClick={open}>
@@ -685,7 +634,6 @@ function PdfItem(props: Shared & { entry: PdfEntry; ctx: OpenContext }) {
       ) : (
         <>
           <button className="pdf-cover" onClick={open} aria-label={`Abrir ${bare(entry.name)}`}>
-            <span className="spine" />
             <Thumb link={entry.thumbnailLink} />
             {fav && (
               <span className="fav-badge">

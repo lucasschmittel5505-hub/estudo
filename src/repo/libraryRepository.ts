@@ -76,6 +76,12 @@ export class LibraryRepository {
   }
 
   /** Abre um PDF: usa a cópia do aparelho se ela for a versão mais recente. */
+  /** Dados atuais do arquivo no Drive (sem baixar), para saber se chegou versão nova. */
+  async peek(fileId: string) {
+    await this.guard.assertInside(fileId);
+    return this.drive.getFile(fileId);
+  }
+
   async open(fileId: string): Promise<OpenedPdf> {
     await this.guard.assertInside(fileId);
     const meta = await this.drive.getFile(fileId);

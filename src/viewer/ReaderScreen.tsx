@@ -7,20 +7,20 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { AuthError } from '../auth/googleAuth';
-import { AUTOSAVE_MS } from '../config';
+import { AUTOSAVE_MS, UPLOAD_IDLE_MS } from '../config';
 import type { LibraryEntry } from '../repo/libraryRepository';
 import type { Services } from '../services';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult, SaveTarget } from '../sync/saveService';
 import { Icon } from '../ui/Icon';
 import { anchorOf, Menu, type Anchor } from '../ui/Popover';
-import { DocumentStore } from '../annotations/documentStore';
-import { PAPER_NAMES, updateSettings, useSettings, type Paper } from '../settings/settings';
+import { DocumentStore, type Changes } from '../annotations/documentStore';
+import { updateSettings, useSettings } from '../settings/settings';
 import { extractInWorker } from '../workers/pdfWorkerClient';
 import { PageThumbs } from './PageThumbs';
-import { PdfPage, type Selection, type TextEdit, type ToolContext } from './PdfPage';
+import { PdfPage, type ToolContext } from './PdfPage';
 import { loadPdf, readPageSizes, type PageSize, type PDFDocumentProxy } from './pdfjs';
-import { presetKey, Toolbar } from './Toolbar';
+import { Toolbar } from './Toolbar';
 
 const MARGIN = 10; // pontos
 const GAP = 10; // pontos
@@ -37,21 +37,17 @@ export type SaveStatus =
   | { kind: 'conflict'; name: string }
   | { kind: 'error'; message: string; needsLogin: boolean };
 
-export type Tab = { id: string; name: string };
-export type NavTarget = { kind: 'library' } | { kind: 'tab'; id: string } | { kind: 'close'; id: string };
-
 type Props = {
   entry: PdfEntry;
   services: Services;
   /** Pastas até o PDF, para mostrar embaixo do nome. */
   path: string[];
-  tabs: Tab[];
-  /** Sair do PDF (voltar, trocar de aba ou fechar aba). Conta como "fechar": salva e envia. */
-  onNavigate: (lastSave: Promise<FlushResult | null>, to: NavTarget) => void;
+  /** Sair do PDF. Conta como "fechar": salva e envia. */
+  onBack: (lastSave: Promise<FlushResult | null>) => void;
   onSettings: () => void;
 };
 
-const narrowQuery = window.matchMedia('(max-width: 860px)');
+const narrowQuery = window.matchMedia('(max-width: 700px)');
 const useNarrow = () =>
   useSyncExternalStore(
     (fn) => {
@@ -69,16 +65,15 @@ const nextRevision = () => (lastRevision = Math.max(Date.now(), lastRevision + 1
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettings }: Props) {
+export function ReaderScreen({ entry, services, path, onBack, onSettings }: Props) {
   const { repo, store, saver } = services;
   const settings = useSettings();
   const narrow = useNarrow();
   const fingerDraw = settings.fingerDraws;
   const [menu, setMenu] = useState<Anchor | null>(null);
   const [thumbsOpen, setThumbsOpen] = useState(false);
-  const [selection, setSelection] = useState<Selection | null>(null);
-  const [editing, setEditing] = useState<TextEdit | null>(null);
-  const [revealed, setRevealed] = useState<Set<string>>(() => new Set());
+  /** Sobe para reabrir o PDF (quando chegou versão nova do Drive). */
+  const [reloadKey, setReloadKey] = useState(0);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -94,6 +89,10 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const target = useRef<SaveTarget | null>(null);
+  /** Versão do Drive que está aberta na tela. */
+  const remoteVersion = useRef('');
+  const savedRevision = useRef(0);
+  const furthest = useRef(0);
   const pendingScroll = useRef<{ left: number; top: number } | null>(null);
   const afterZoom = useRef<(() => void) | null>(null);
   const restored = useRef(false);
@@ -113,15 +112,20 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
           name: opened.name,
           parentId: opened.parentId,
           baseModifiedTime: pending?.baseModifiedTime ?? opened.modifiedTime,
+          pageCount: sizes.length,
         };
-        const fullPending = pending?.mode === 'replace';
-        const ink = new DocumentStore(pending?.annotations ?? [], fullPending);
+        remoteVersion.current = opened.modifiedTime;
+        const ink = new DocumentStore([], false);
         if (!alive) return;
         setLoaded({ doc, sizes, ink });
-        // Anotações antigas do app: lidas em segundo plano, sem travar a abertura.
+        // Anotações do arquivo: lidas em segundo plano, sem travar a abertura.
         void extractInWorker(opened.bytes).then((found) => {
           if (!alive) return;
-          if (!fullPending) ink.loadExisting(found.map((f) => f.annotation));
+          ink.loadFromFile(
+            found.map((f) => f.annotation),
+            pending ? { upserts: pending.upserts, deletes: pending.deletes } : undefined,
+          );
+          savedRevision.current = ink.revision;
           hideAppAnnotations(doc!, found.map((f) => f.ref).filter((r): r is string => !!r));
           if (found.length) setHiddenVersion((v) => v + 1);
         });
@@ -134,7 +138,7 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
       alive = false;
       void doc?.loadingTask.destroy();
     };
-  }, [entry.id, repo, store]);
+  }, [entry.id, repo, store, reloadKey]);
 
   // Largura disponível.
   useLayoutEffect(() => {
@@ -220,27 +224,31 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
 
   // Guardar posição de leitura (com atraso, para não gravar a cada pixel).
   const viewTimer = useRef<number | undefined>(undefined);
-  const furthest = useRef(0);
+  const writeView = async () => {
+    const el = scrollRef.current;
+    if (!el || !layout || !loaded) return;
+    const top = el.scrollTop / layout.scale;
+    let page = 0;
+    while (page < layout.tops.length - 1 && layout.tops[page + 1] <= top) page++;
+    const offsetInPage = clamp((top - layout.tops[page]) / loaded.sizes[page].height, 0, 1);
+    furthest.current = Math.max(furthest.current, page);
+    await store.setView(entry.id, {
+      page,
+      zoom,
+      offsetInPage,
+      updatedAt: Date.now(),
+      pageCount: loaded.sizes.length,
+      furthestPage: furthest.current,
+    });
+  };
+  const writeViewRef = useRef(writeView);
+  useEffect(() => {
+    writeViewRef.current = writeView;
+  });
   const onScroll = () => {
     updateRange();
     window.clearTimeout(viewTimer.current);
-    viewTimer.current = window.setTimeout(() => {
-      const el = scrollRef.current;
-      if (!el || !layout || !loaded) return;
-      const top = el.scrollTop / layout.scale;
-      let page = 0;
-      while (page < layout.tops.length - 1 && layout.tops[page + 1] <= top) page++;
-      const offsetInPage = clamp((top - layout.tops[page]) / loaded.sizes[page].height, 0, 1);
-      furthest.current = Math.max(furthest.current, page);
-      void store.setView(entry.id, {
-        page,
-        zoom,
-        offsetInPage,
-        updatedAt: Date.now(),
-        pageCount: loaded.sizes.length,
-        furthestPage: furthest.current,
-      });
-    }, 400);
+    viewTimer.current = window.setTimeout(() => void writeView(), 400);
   };
 
   const gestureOpts = useMemo(
@@ -406,14 +414,17 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
   // Atualiza os botões de desfazer/refazer quando os traços mudam.
   useEffect(() => loaded?.ink.subscribe(() => forceRender((n) => n + 1)), [loaded]);
 
-  // Salvamento automático no aparelho.
-  const savedRevision = useRef(0);
+  // Salvamento automático no aparelho: só as mudanças desde a versão do Drive.
+  const lastDraft = useRef<Changes | null>(null);
   const saveLocal = useCallback(async () => {
-    if (!loaded || !target.current || savedRevision.current === loaded.ink.revision) return;
+    if (!loaded || !target.current || !loaded.ink.complete) return;
+    if (savedRevision.current === loaded.ink.revision) return;
     savedRevision.current = loaded.ink.revision;
-    const ink = loaded.ink;
-    await saver.saveDraft(target.current, ink.all(), ink.complete ? 'replace' : 'append', nextRevision());
-    setStatus((s) => (s.kind === 'sending' ? s : { kind: 'local' }));
+    const changes = loaded.ink.changes();
+    lastDraft.current = changes;
+    await saver.saveDraft(target.current, changes.upserts, changes.deletes, nextRevision());
+    const empty = changes.upserts.length === 0 && changes.deletes.length === 0;
+    setStatus((s) => (s.kind === 'sending' ? s : empty ? s : { kind: 'local' }));
   }, [loaded, saver]);
 
   useEffect(() => {
@@ -421,19 +432,32 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
     return () => window.clearInterval(id);
   }, [saveLocal]);
 
+  /** Lembra a posição de leitura agora (antes de reabrir o PDF). */
+  const reload = useCallback(async () => {
+    await writeViewRef.current();
+    restored.current = false;
+    setReloadKey((k) => k + 1);
+  }, []);
+
   const applyResult = useCallback(
-    (res: FlushResult) => {
+    (res: FlushResult, sent: Changes | null) => {
       if (!loaded || !target.current) return;
       if (res.kind === 'saved') {
+        if (sent) loaded.ink.markSynced(sent);
         target.current = { ...target.current, baseModifiedTime: res.file.modifiedTime };
+        remoteVersion.current = res.file.modifiedTime;
         setStatus({ kind: 'sent' });
+        // Havia mudanças de outro aparelho: reabre para mostrar tudo junto.
+        if (res.merged) void reload();
       } else if (res.kind === 'conflict') {
+        if (sent) loaded.ink.markSynced(sent);
         // Daqui em diante as anotações desta sessão vão para a cópia de conflito.
         target.current = {
           fileId: res.file.id,
           name: res.file.name,
           parentId: target.current.parentId,
           baseModifiedTime: res.file.modifiedTime,
+          pageCount: target.current.pageCount,
         };
         setStatus({ kind: 'conflict', name: res.file.name });
       } else if (res.kind === 'error') {
@@ -444,7 +468,7 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
         });
       }
     },
-    [loaded],
+    [loaded, reload],
   );
 
   /** Salva no aparelho e envia ao Drive. */
@@ -452,26 +476,61 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
     if (!loaded || !target.current) return null;
     await saveLocal();
     if (!(await store.getPending(target.current.fileId))) return null;
+    const sent = lastDraft.current;
     setStatus({ kind: 'sending' });
     const res = await saver.flush(target.current.fileId);
-    applyResult(res);
+    applyResult(res, sent);
     return res;
   }, [loaded, saveLocal, saver, store, applyResult]);
 
+  // Envio automático: alguns segundos depois de parar de anotar.
+  useEffect(() => {
+    if (!loaded) return;
+    let timer = 0;
+    const off = loaded.ink.subscribe(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void saveAndUpload(), UPLOAD_IDLE_MS);
+    });
+    return () => {
+      off();
+      window.clearTimeout(timer);
+    };
+  }, [loaded, saveAndUpload]);
+
+  /** Ao voltar ao app: envia o que falta e busca a versão mais nova do Drive. */
+  const catchUp = useCallback(async () => {
+    if (!loaded || !target.current || !navigator.onLine) return;
+    const res = await saveAndUpload();
+    if (res && res.kind === 'saved') return; // se juntou algo, já reabriu
+    try {
+      const meta = await repo.peek(target.current.fileId);
+      if (meta.modifiedTime !== remoteVersion.current && meta.modifiedTime !== target.current.baseModifiedTime) {
+        await saveLocal();
+        void reload();
+      }
+    } catch {
+      /* sem internet ou sessão expirada: tenta de novo na próxima volta */
+    }
+  }, [loaded, saveAndUpload, saveLocal, repo, reload]);
+
   // Sair do app (tela de início, outro app) também conta como fechar.
   useEffect(() => {
-    const onHide = () => {
+    const onVisibility = () => {
       if (document.visibilityState === 'hidden') void saveAndUpload();
+      else void catchUp();
     };
-    document.addEventListener('visibilitychange', onHide);
+    const onHide = () => void saveAndUpload();
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onHide);
+    window.addEventListener('focus', onVisibility);
     return () => {
-      document.removeEventListener('visibilitychange', onHide);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('focus', onVisibility);
     };
-  }, [saveAndUpload]);
+  }, [saveAndUpload, catchUp]);
 
-  const navigate = (to: NavTarget) => onNavigate(saveAndUpload(), to);
+  const goBack = () => onBack(saveAndUpload());
 
   const goToPage = (n: number) => {
     const el = scrollRef.current;
@@ -495,52 +554,30 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
     setZoom(next);
   };
 
-  // Trocar de ferramenta encerra a seleção e o texto em edição.
   const tool = settings.tool;
-  useEffect(() => {
-    if (tool !== 'lasso') setSelection(null);
-    if (tool !== 'text') setEditing(null);
-  }, [tool]);
-
-  const toggleTape = useCallback((id: string) => {
-    setRevealed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const key = presetKey(tool);
-  const ctx: ToolContext = useMemo(
-    () => ({
-      tool,
-      preset: key ? settings.presets[key] : null,
-      settings,
-      fingerDraw,
-      selection,
-      setSelection,
-      revealed,
-      toggleTape,
-      editing,
-      setEditing,
-    }),
-    [tool, key, settings, fingerDraw, selection, revealed, toggleTape, editing],
-  );
+  const preset = tool === 'eraser' ? null : settings.presets[tool];
+  const ctx: ToolContext = useMemo(() => ({ tool, preset, settings, fingerDraw }), [tool, preset, settings, fingerDraw]);
 
   const ink = loaded?.ink;
   const pageCount = loaded?.sizes.length ?? 0;
-  const dock = narrow && settings.dock === 'top' ? 'bottom' : settings.dock;
   const name = entry.name.replace(/\.pdf$/i, '');
 
-  const setPaper = (paper: Paper) => updateSettings({ paper });
-
   return (
-    <div className={`reader dock-${dock}`}>
+    <div className={narrow ? 'reader narrow' : 'reader'}>
       <header className="editor-bar">
         <div className="editor-left">
-          <button className="icon-button framed" onClick={() => navigate({ kind: 'library' })} aria-label="Voltar para a biblioteca">
-            <Icon name="back" />
+          <button className="icon-button" onClick={goBack} aria-label="Voltar para a biblioteca">
+            <Icon name="chevron-left" size={24} />
+          </button>
+          <button
+            className={thumbsOpen ? 'icon-button on' : 'icon-button'}
+            onClick={() => setThumbsOpen((v) => !v)}
+            aria-pressed={thumbsOpen}
+            aria-label="Painel de páginas"
+            title="Painel de páginas"
+            disabled={!loaded}
+          >
+            <Icon name="panel" size={20} />
           </button>
           <div className="editor-name">
             <span className="editor-title" title={entry.name}>
@@ -550,49 +587,26 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
           </div>
         </div>
 
-        <div className="editor-center">
-          <div className="history">
-            <button
-              className={thumbsOpen ? 'tool on' : 'tool'}
-              onClick={() => setThumbsOpen((v) => !v)}
-              aria-pressed={thumbsOpen}
-              aria-label="Painel de páginas"
-              title="Painel de páginas"
-              disabled={!loaded}
-            >
-              <Icon name="panel" size={19} />
-            </button>
-            <button className="tool" onClick={() => ink?.undo()} disabled={!ink?.canUndo()} aria-label="Desfazer" title="Desfazer">
-              <Icon name="undo" size={19} />
-            </button>
-            <button className="tool" onClick={() => ink?.redo()} disabled={!ink?.canRedo()} aria-label="Refazer" title="Refazer">
-              <Icon name="redo" size={19} />
-            </button>
-          </div>
-          {dock === 'top' && <Toolbar settings={settings} />}
-        </div>
+        {!narrow && <Toolbar settings={settings} />}
 
         <div className="editor-right">
+          <button className="icon-button" onClick={() => ink?.undo()} disabled={!ink?.canUndo()} aria-label="Desfazer" title="Desfazer">
+            <Icon name="undo" size={20} />
+          </button>
+          <button className="icon-button" onClick={() => ink?.redo()} disabled={!ink?.canRedo()} aria-label="Refazer" title="Refazer">
+            <Icon name="redo" size={20} />
+          </button>
           <StatusBadge status={status} />
-          <button className="icon-button framed" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Mais opções">
-            <Icon name="dots" />
+          <button className="icon-button" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Mais opções">
+            <Icon name="dots" size={20} />
           </button>
         </div>
       </header>
 
-      {tabs.length > 1 && (
-        <nav className="tabs" aria-label="PDFs abertos">
-          {tabs.map((t) => (
-            <div key={t.id} className={t.id === entry.id ? 'tab on' : 'tab'}>
-              <button className="tab-name" onClick={() => t.id !== entry.id && navigate({ kind: 'tab', id: t.id })} aria-current={t.id === entry.id ? 'page' : undefined}>
-                {t.name.replace(/\.pdf$/i, '')}
-              </button>
-              <button className="tab-close" onClick={() => navigate({ kind: 'close', id: t.id })} aria-label={`Fechar ${t.name}`}>
-                <Icon name="close" size={13} />
-              </button>
-            </div>
-          ))}
-        </nav>
+      {narrow && (
+        <div className="editor-tools">
+          <Toolbar settings={settings} />
+        </div>
       )}
 
       {gotoOpen && <GoToPage count={pageCount} current={currentPage} onGo={goToPage} onCancel={() => setGotoOpen(false)} />}
@@ -651,16 +665,10 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
             )}
           </div>
 
-          {dock !== 'top' && (
-            <div className={`floating-tools at-${dock}`}>
-              <Toolbar settings={settings} vertical={dock === 'left' || dock === 'right'} />
-            </div>
-          )}
-
           {loaded && (
             <div className="desk-footer">
               <button className="page-indicator" onClick={() => setGotoOpen((v) => !v)} aria-label="Ir para a página">
-                Página {currentPage + 1} de {pageCount}
+                {currentPage + 1} de {pageCount}
               </button>
               <div className="zoom-pill" role="group" aria-label="Zoom">
                 <button onClick={() => zoomBy(1 / 1.25)} aria-label="Diminuir zoom">
@@ -685,15 +693,10 @@ export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettin
           items={[
             { label: 'Ir para a página…', icon: 'page', onSelect: () => setGotoOpen(true), disabled: !pageCount },
             { label: 'Painel de páginas', icon: 'panel', checked: thumbsOpen, onSelect: () => setThumbsOpen((v) => !v) },
-            'divider',
-            ...(['claro', 'sepia', 'escuro'] as Paper[]).map((p) => ({
-              label: `Fundo ${PAPER_NAMES[p].toLowerCase()}`,
-              checked: settings.paper === p,
-              onSelect: () => setPaper(p),
-            })),
-            'divider',
             { label: 'Desenhar com o dedo', icon: 'hand', checked: fingerDraw, onSelect: () => updateSettings({ fingerDraws: !fingerDraw }) },
+            'divider',
             { label: 'Enviar ao Drive agora', icon: 'cloud-up', onSelect: () => void saveAndUpload() },
+            { label: 'Buscar versão mais nova', icon: 'refresh', onSelect: () => void catchUp() },
             { label: 'Ajustes', icon: 'settings', onSelect: onSettings },
           ]}
         />
@@ -713,9 +716,9 @@ function StatusBadge({ status }: { status: SaveStatus }) {
       case 'idle':
         return ['Salvo', 'check', 'ok'];
       case 'local':
-        return ['Salvo no iPad', 'check', ''];
+        return ['Salvo aqui', 'check', '', 'Salvo neste aparelho. Vai para o Drive em instantes.'];
       case 'sending':
-        return ['Salvando…', 'cloud-up', ''];
+        return ['Enviando…', 'cloud-up', ''];
       case 'sent':
         return ['Salvo no Drive', 'check', 'ok'];
       case 'conflict':

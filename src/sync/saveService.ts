@@ -1,32 +1,35 @@
 /**
- * Salvamento: guarda as anotações no aparelho e as envia para o PDF no Drive.
+ * Salvamento: guarda as mudanças no aparelho e as aplica no PDF do Drive.
  *
  * Garantias (cobertas pelos testes):
  * - A cópia local (PendingSave) só é apagada depois que o Drive confirma o envio.
- * - Se o PDF mudou no Drive desde que foi aberto, o original não é sobrescrito:
- *   o app cria "<nome> - conflito.pdf" na mesma pasta.
+ * - Só as mudanças do app são aplicadas, sempre sobre a versão mais nova do Drive:
+ *   o que foi feito em outro aparelho ou programa no meio tempo é preservado.
+ * - Se o PDF mudou de um jeito que não dá para juntar (mudou o número de páginas),
+ *   o original não é tocado: o app cria "<nome> - conflito.pdf" na mesma pasta.
  * - Mudanças feitas durante um envio não se perdem: ficam para o próximo envio.
  * - Só mexe em arquivos dentro das pastas escolhidas, e nunca apaga nada no Drive.
  */
 import type { Annotation } from '../annotations/model';
-import type { WriteMode } from '../annotations/pdfAnnotations';
+import type { ApplyResult, DeleteRef } from '../annotations/pdfAnnotations';
 import type { DriveClient, DriveFile } from '../drive/driveClient';
 import type { ScopeGuard } from '../repo/scopeGuard';
 import type { LocalStore } from '../storage/localStore';
 
-export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string };
+export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string; pageCount?: number };
 
 export type FlushResult =
   | { kind: 'nothing' }
-  | { kind: 'saved'; file: DriveFile }
+  /** merged: o Drive tinha mudanças de outro lugar, e elas foram juntadas com as daqui. */
+  | { kind: 'saved'; file: DriveFile; merged: boolean }
   | { kind: 'conflict'; file: DriveFile }
   | { kind: 'error'; error: Error };
 
-export type Writer = (pdf: Uint8Array, annotations: Annotation[], mode: WriteMode) => Promise<Uint8Array>;
+export type Applier = (pdf: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]) => Promise<ApplyResult>;
 
 /** Carrega o gravador de PDF só quando precisa (a biblioteca abre mais leve). */
-const lazyWrite: Writer = async (pdf, annotations, mode) =>
-  (await import('../annotations/pdfAnnotations')).writeAnnotations(pdf, annotations, mode);
+const lazyApply: Applier = async (pdf, upserts, deletes) =>
+  (await import('../annotations/pdfAnnotations')).applyChanges(pdf, upserts, deletes);
 
 export function conflictName(name: string): string {
   return `${name.replace(/\.pdf$/i, '')} - conflito.pdf`;
@@ -39,19 +42,24 @@ export class SaveService {
     private drive: DriveClient,
     private store: LocalStore,
     private guard: Pick<ScopeGuard, 'assertInside'>,
-    private write: Writer = lazyWrite,
+    private apply: Applier = lazyApply,
   ) {}
 
-  /** Salva no aparelho o estado atual das anotações do app neste PDF. */
-  async saveDraft(target: SaveTarget, annotations: Annotation[], mode: WriteMode, revision: number): Promise<void> {
+  /** Salva no aparelho as mudanças ainda não enviadas deste PDF. Sem mudanças, apaga a cópia. */
+  async saveDraft(target: SaveTarget, upserts: Annotation[], deletes: DeleteRef[], revision: number): Promise<void> {
     const existing = await this.store.getPending(target.fileId);
+    if (upserts.length === 0 && deletes.length === 0 && existing?.status !== 'uploading') {
+      if (existing) await this.store.deletePending(target.fileId);
+      return;
+    }
     await this.store.putPending({
       fileId: target.fileId,
       name: target.name,
       parentId: target.parentId,
       baseModifiedTime: existing?.baseModifiedTime ?? target.baseModifiedTime,
-      annotations,
-      mode,
+      pageCount: existing?.pageCount ?? target.pageCount,
+      upserts,
+      deletes,
       revision,
       status: existing?.status === 'uploading' ? 'uploading' : 'draft',
       lastError: existing?.lastError,
@@ -80,7 +88,7 @@ export class SaveService {
   private async doFlush(fileId: string): Promise<FlushResult> {
     const pending = await this.store.getPending(fileId);
     if (!pending) return { kind: 'nothing' };
-    if (pending.mode === 'append' && pending.annotations.length === 0) {
+    if (pending.upserts.length === 0 && pending.deletes.length === 0) {
       await this.store.deletePending(fileId);
       return { kind: 'nothing' };
     }
@@ -93,23 +101,28 @@ export class SaveService {
       const remote = await this.drive.getFile(fileId);
       const changedRemotely = remote.modifiedTime !== pending.baseModifiedTime;
 
-      let base: Uint8Array;
+      // Sempre a versão mais nova do Drive (do aparelho, se for a mesma).
       const cached = await this.store.getCachedFile(fileId);
-      if (cached && cached.modifiedTime === pending.baseModifiedTime) base = cached.bytes;
-      else base = await this.drive.download(fileId);
+      const latest =
+        cached && cached.modifiedTime === remote.modifiedTime ? cached.bytes : await this.drive.download(fileId);
 
-      const output = await this.write(base, pending.annotations, pending.mode);
+      const { bytes, pageCount } = await this.apply(latest, pending.upserts, pending.deletes);
 
-      if (changedRemotely) {
-        const copy = await this.drive.createFile(conflictName(pending.name), pending.parentId, output);
+      if (changedRemotely && pending.pageCount !== undefined && pageCount !== pending.pageCount) {
+        // Páginas incluídas ou tiradas em outro lugar: as anotações cairiam na página errada.
+        const copyBytes =
+          cached && cached.modifiedTime === pending.baseModifiedTime
+            ? (await this.apply(cached.bytes, pending.upserts, pending.deletes)).bytes
+            : bytes;
+        const copy = await this.drive.createFile(conflictName(pending.name), pending.parentId, copyBytes);
         await this.finish(fileId, revision, null);
         return { kind: 'conflict', file: copy };
       }
 
-      const updated = await this.drive.updateContent(fileId, output);
-      await this.store.putCachedFile({ fileId, modifiedTime: updated.modifiedTime, bytes: output });
-      await this.finish(fileId, revision, updated.modifiedTime);
-      return { kind: 'saved', file: updated };
+      const updated = await this.drive.updateContent(fileId, bytes);
+      await this.store.putCachedFile({ fileId, modifiedTime: updated.modifiedTime, bytes });
+      await this.finish(fileId, revision, updated.modifiedTime, pageCount);
+      return { kind: 'saved', file: updated, merged: changedRemotely };
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       const current = await this.store.getPending(fileId);
@@ -122,10 +135,10 @@ export class SaveService {
 
   /**
    * Se nada mudou durante o envio, a cópia local some. Se mudou, ela continua,
-   * agora sobre a versão nova do arquivo (as gravações são idempotentes: regravar
-   * o mesmo conjunto não duplica nada).
+   * agora sobre a versão nova do arquivo (aplicar de novo as mesmas mudanças não
+   * duplica nada).
    */
-  private async finish(fileId: string, revision: number, newBase: string | null): Promise<void> {
+  private async finish(fileId: string, revision: number, newBase: string | null, pageCount?: number): Promise<void> {
     const current = await this.store.getPending(fileId);
     if (!current) return;
     if (current.revision === revision || newBase === null) {
@@ -135,6 +148,7 @@ export class SaveService {
     await this.store.putPending({
       ...current,
       baseModifiedTime: newBase,
+      pageCount: pageCount ?? current.pageCount,
       status: 'draft',
       lastError: undefined,
       updatedAt: Date.now(),

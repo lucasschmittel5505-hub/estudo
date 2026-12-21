@@ -2,7 +2,7 @@
  * Trabalho pesado com o PDF (ler e gravar anotações) fora da tela principal,
  * para a interface continuar fluida mesmo com apostilas grandes.
  */
-import { extractAnnotations, writeAnnotations } from '../annotations/pdfAnnotations';
+import { applyChanges, extractAnnotations } from '../annotations/pdfAnnotations';
 import type { WorkerRequest, WorkerResponse } from './pdfWorkerClient';
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
@@ -13,8 +13,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const res: WorkerResponse = { id: req.id, ok: true, extracted: result };
       self.postMessage(res);
     } else {
-      const bytes = await writeAnnotations(req.bytes, req.annotations, req.mode);
-      const res: WorkerResponse = { id: req.id, ok: true, bytes };
+      const { bytes, pageCount } = await applyChanges(req.bytes, req.upserts, req.deletes);
+      const res: WorkerResponse = { id: req.id, ok: true, bytes, pageCount };
       (self as unknown as Worker).postMessage(res, [bytes.buffer]);
     }
   } catch (err) {

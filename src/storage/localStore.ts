@@ -5,7 +5,7 @@
 import { openDB, type IDBPDatabase } from 'idb';
 
 import type { Annotation } from '../annotations/model';
-import type { WriteMode } from '../annotations/pdfAnnotations';
+import type { DeleteRef } from '../annotations/pdfAnnotations';
 import { RECENT_CACHE_LIMIT } from '../config';
 
 export type RootFolder = { id: string; name: string };
@@ -43,16 +43,23 @@ export type CachedFile = { fileId: string; modifiedTime: string; bytes: Uint8Arr
 
 export type PendingStatus = 'draft' | 'uploading' | 'error';
 
-/** Alterações de um PDF que ainda não chegaram ao Drive. É a cópia de segurança local. */
+/**
+ * Alterações de um PDF que ainda não chegaram ao Drive. É a cópia de segurança local.
+ * Guarda só o que mudou (e não o arquivo inteiro), para poder ser aplicado por cima
+ * da versão mais nova do Drive, juntando com o que foi feito em outro aparelho.
+ */
 export type PendingSave = {
   fileId: string;
   name: string;
   parentId: string;
   /** Versão do Drive sobre a qual as anotações foram feitas. */
   baseModifiedTime: string;
-  /** Conjunto completo de anotações do app neste PDF (ou só as novas, no modo append). */
-  annotations: Annotation[];
-  mode: WriteMode;
+  /** Número de páginas dessa versão: se mudar no Drive, não dá para juntar. */
+  pageCount?: number;
+  /** Anotações criadas ou alteradas. */
+  upserts: Annotation[];
+  /** Anotações apagadas. */
+  deletes: DeleteRef[];
   /** Sobe a cada mudança; se mudou durante um envio, a cópia local continua. */
   revision: number;
   status: PendingStatus;
@@ -125,7 +132,7 @@ export class LocalStore {
   }
 
   async getPending(fileId: string): Promise<PendingSave | undefined> {
-    return migratePending((await this.db.get('pending', fileId)) as PendingSave | LegacyPending | undefined);
+    return migratePending((await this.db.get('pending', fileId)) as PendingSave | OldPending | undefined);
   }
 
   async putPending(save: PendingSave): Promise<void> {
@@ -137,7 +144,7 @@ export class LocalStore {
   }
 
   async listPending(): Promise<PendingSave[]> {
-    return ((await this.db.getAll('pending')) as (PendingSave | LegacyPending)[]).map((p) => migratePending(p)!);
+    return ((await this.db.getAll('pending')) as (PendingSave | OldPending)[]).map((p) => migratePending(p)!);
   }
 
   // ----- Biblioteca: recentes, favoritos, estilos das pastas -----
@@ -181,19 +188,20 @@ export class LocalStore {
   }
 }
 
-/** Formato da etapa 1: só traços de caneta novos. */
-type LegacyPending = Omit<PendingSave, 'annotations' | 'mode' | 'revision'> & {
-  strokes: { id: string; page: number; color: string; width: number; points: { x: number; y: number; pressure: number }[]; createdAt: number }[];
+/** Formatos antigos: o conjunto inteiro (entrega 2) ou só traços novos (etapa 1). */
+type OldPending = Omit<PendingSave, 'upserts' | 'deletes'> & {
+  annotations?: Annotation[];
+  strokes?: { id: string; page: number; color: string; width: number; points: { x: number; y: number; pressure: number }[]; createdAt: number }[];
 };
 
-function migratePending(p: PendingSave | LegacyPending | undefined): PendingSave | undefined {
+function migratePending(p: PendingSave | OldPending | undefined): PendingSave | undefined {
   if (!p) return undefined;
-  if ('annotations' in p) return p;
-  const { strokes, ...rest } = p;
+  if ('upserts' in p) return p as PendingSave;
+  const { strokes, annotations, ...rest } = p;
   return {
     ...rest,
-    annotations: strokes.map((s) => ({ ...s, kind: 'ink', tool: 'pen' }) as Annotation),
-    mode: 'append',
-    revision: 1,
+    upserts: annotations ?? (strokes ?? []).map((s) => ({ ...s, kind: 'ink', tool: 'pen' }) as Annotation),
+    deletes: [],
+    revision: rest.revision ?? 1,
   };
 }

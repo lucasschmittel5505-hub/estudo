@@ -6,7 +6,8 @@
  * - /NM começa com "estudo:" e /EstudoData guarda a anotação completa em JSON,
  *   para o app reabrir tudo editável, sem perda.
  * - A fita de esconder é gravada com a marca "oculta": os outros apps não a mostram.
- * - Anotações feitas em outros apps nunca são alteradas.
+ * - Grifos e traços de outros programas podem ser apagados no app; o resto deles
+ *   nunca é alterado.
  */
 import {
   PDFArray,
@@ -23,10 +24,8 @@ import {
 } from 'pdf-lib';
 
 import { APP_ANNOTATION_PREFIX } from '../config';
-import { annotationBounds, hexToRgb, type Annotation, type Pt } from './model';
-import { renderOps, type PathOp, type TextOp } from './render';
-
-export type WriteMode = 'replace' | 'append';
+import { annotationBounds, hexToRgb, type Annotation, type Bounds, type Pt } from './model';
+import { HIGHLIGHT_ALPHA, renderOps, TOOL_STYLE, type PathOp, type TextOp } from './render';
 
 export type ExtractedAnnotation = {
   annotation: Annotation;
@@ -156,21 +155,39 @@ function deleteAnnotObjects(doc: PDFDocument, ref: PDFObject, dict: PDFDict) {
   if (ref instanceof PDFRef) doc.context.delete(ref);
 }
 
+/** Prefixo dos ids de anotações importadas de outros programas. */
+export const FOREIGN_PREFIX = 'ext:';
+export const foreignId = (ref: string) => `${FOREIGN_PREFIX}${ref}`;
+
+export type ApplyResult = { bytes: Uint8Array; pageCount: number };
+
 /**
- * Grava as anotações do app no PDF.
- * - replace: o conjunto passado substitui todas as anotações do app no arquivo.
- * - append: só acrescenta as que ainda não existem (usado antes de o app terminar
- *   de ler as anotações antigas; nunca apaga nada).
+ * Anotação apagada. Para as de outros programas, sig confere que o objeto do PDF
+ * ainda é o mesmo (outro programa pode ter renumerado os objetos do arquivo).
  */
-export async function writeAnnotations(
-  pdfBytes: Uint8Array,
-  annotations: Annotation[],
-  mode: WriteMode,
-): Promise<Uint8Array> {
+export type DeleteRef = { id: string; sig?: string };
+
+/** Assinatura de uma anotação de outro programa: tipo + retângulo arredondado. */
+function signature(dict: PDFDict): string {
+  const sub = dict.lookup(PDFName.of('Subtype'));
+  const rect = dict.lookup(PDFName.of('Rect'));
+  const r = rect instanceof PDFArray ? numbers(rect).map((n) => Math.round(n)) : [];
+  return `${sub instanceof PDFName ? sub.decodeText() : '?'}:${r.join(',')}`;
+}
+
+/**
+ * Aplica as mudanças do app sobre um PDF (que pode ser a versão mais nova do Drive,
+ * com anotações feitas em outros programas no meio tempo):
+ * - deletes: anotações do app ou de outros programas que foram apagadas no app;
+ * - upserts: anotações do app criadas ou alteradas (substituem a versão anterior).
+ * Tudo o mais no arquivo fica como está. Aplicar duas vezes dá o mesmo resultado.
+ */
+export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]): Promise<ApplyResult> {
   const doc = await loadDoc(pdfBytes);
   const ctx = doc.context;
   const pages = doc.getPages();
-  const existing = new Set<string>();
+  const gone = new Set([...deletes.filter((d) => !d.sig).map((d) => d.id), ...upserts.map((a) => a.id)]);
+  const foreignGone = new Set(deletes.filter((d) => d.sig).map((d) => `${d.id}|${d.sig}`));
 
   for (const page of pages) {
     const annots = getAnnots(page);
@@ -179,24 +196,26 @@ export async function writeAnnotations(
       const raw = annots.get(i);
       const dict = annots.lookup(i);
       if (!(dict instanceof PDFDict)) continue;
-      const id = appId(dict);
-      if (!id) continue;
-      if (mode === 'replace') {
+      const own = appId(dict);
+      if (own) {
+        if (gone.has(own)) {
+          annots.remove(i);
+          deleteAnnotObjects(doc, raw, dict);
+        }
+      } else if (raw instanceof PDFRef && foreignGone.has(`${foreignId(refString(raw))}|${signature(dict)}`)) {
         annots.remove(i);
-        deleteAnnotObjects(doc, raw, dict);
-      } else {
-        existing.add(id);
+        ctx.delete(raw);
       }
     }
   }
 
   let font: PDFFont | null = null;
-  const needsFont = annotations.some((a) => a.kind === 'text');
-  if (needsFont) font = await doc.embedFont(StandardFonts.Helvetica);
+  if (upserts.some((a) => a.kind === 'text')) font = await doc.embedFont(StandardFonts.Helvetica);
 
-  for (const a of annotations) {
+  for (const original of upserts) {
+    const { foreign: _drop, ...a } = original;
     const page = pages[a.page];
-    if (!page || existing.has(a.id)) continue;
+    if (!page) continue;
     const rect = annotationBounds(a);
     const res: Resources = { gs: new Map(), usesFont: false };
     const content = renderOps(a)
@@ -208,12 +227,7 @@ export async function writeAnnotations(
       const gs: Record<string, unknown> = {};
       for (const [key, idx] of res.gs) {
         const [op, blend] = key.split('|');
-        gs[`GS${idx}`] = {
-          Type: 'ExtGState',
-          CA: Number(op),
-          ca: Number(op),
-          BM: blend === 'm' ? 'Multiply' : 'Normal',
-        };
+        gs[`GS${idx}`] = { Type: 'ExtGState', CA: Number(op), ca: Number(op), BM: blend === 'm' ? 'Multiply' : 'Normal' };
       }
       resources.ExtGState = gs;
     }
@@ -233,28 +247,35 @@ export async function writeAnnotations(
     };
 
     let dict: PDFDict;
-    if (a.kind === 'text') {
+    if (a.kind === 'highlight') {
+      // QuadPoints na ordem que o Acrobat, o Preview e o PDF Expert usam.
+      const quads = a.rects.flatMap(([x0, y0, x1, y1]) => [x0, y1, x1, y1, x0, y0, x1, y0]);
+      dict = ctx.obj({ ...common, Subtype: 'Highlight', QuadPoints: quads, CA: HIGHLIGHT_ALPHA });
+    } else if (a.kind === 'text') {
       dict = ctx.obj({ ...common, Subtype: 'FreeText', DA: PDFString.of(`/Helv ${f(a.fontSize)} Tf ${f(r)} ${f(g)} ${f(b)} rg`) });
       dict.set(PDFName.of('Contents'), PDFHexString.fromText(a.lines.join('\n')));
     } else if (a.kind === 'tape') {
       dict = ctx.obj({ ...common, Subtype: 'Square', IC: [r, g, b], BS: { W: 0 } });
     } else {
-      const inkList =
-        a.kind === 'ink' ? [a.points.flatMap((p) => [p.x, p.y])] : [a.points.flatMap((p) => [p.x, p.y])];
-      dict = ctx.obj({ ...common, Subtype: 'Ink', InkList: inkList, BS: { Type: 'Border', W: a.width, S: 'S' } });
-      if (a.kind === 'ink' && a.tool === 'highlighter') dict.set(PDFName.of('CA'), PDFNumber.of(0.38));
+      dict = ctx.obj({ ...common, Subtype: 'Ink', InkList: [a.points.flatMap((p) => [p.x, p.y])], BS: { Type: 'Border', W: a.width, S: 'S' } });
+      if (a.kind === 'ink' && a.tool === 'highlighter') dict.set(PDFName.of('CA'), PDFNumber.of(TOOL_STYLE.highlighter.opacity));
     }
     dict.set(NM, PDFString.of(`${APP_ANNOTATION_PREFIX}${a.id}`));
-    dict.set(PDFName.of('T'), PDFString.of('Estudo'));
-    dict.set(PDFName.of('M'), PDFString.fromDate(new Date(a.createdAt)));
+    dict.set(PDFName.of('T'), PDFString.of('Margem'));
+    dict.set(PDFName.of('M'), PDFString.fromDate(new Date(a.createdAt || Date.now())));
     dict.set(DATA_KEY, PDFHexString.fromText(JSON.stringify(a)));
     page.node.addAnnot(ctx.register(dict));
   }
 
-  return doc.save();
+  return { bytes: await doc.save(), pageCount: pages.length };
 }
 
-/** Lê as anotações do app gravadas no PDF (inclusive as da primeira versão do app). */
+/**
+ * Lê as anotações do PDF que o app sabe editar:
+ * - as do próprio app (inclusive as da primeira versão);
+ * - grifos e traços feitos em outros programas, para poderem ser apagados aqui.
+ * As demais (notas, formas de outros programas...) ficam com o pdf.js, só para ver.
+ */
 export async function extractAnnotations(pdfBytes: Uint8Array): Promise<ExtractedAnnotation[]> {
   const doc = await loadDoc(pdfBytes);
   const out: ExtractedAnnotation[] = [];
@@ -265,9 +286,13 @@ export async function extractAnnotations(pdfBytes: Uint8Array): Promise<Extracte
       const raw = annots.get(i);
       const dict = annots.lookup(i);
       if (!(dict instanceof PDFDict)) continue;
-      const id = appId(dict);
-      if (!id) continue;
       const ref = raw instanceof PDFRef ? refString(raw) : null;
+      const id = appId(dict);
+      if (!id) {
+        const imported = ref ? importForeign(dict, ref, pageIndex) : null;
+        if (imported) out.push({ annotation: imported, ref });
+        continue;
+      }
       const data = dict.lookup(DATA_KEY);
       if (data instanceof PDFHexString || data instanceof PDFString) {
         try {
@@ -283,6 +308,65 @@ export async function extractAnnotations(pdfBytes: Uint8Array): Promise<Extracte
     }
   });
   return out;
+}
+
+const numbers = (arr: PDFArray) => arr.asArray().map((n) => (n instanceof PDFNumber ? n.asNumber() : 0));
+
+function colorOf(dict: PDFDict, fallback: string): string {
+  const c = dict.lookup(PDFName.of('C'));
+  if (!(c instanceof PDFArray) || c.size() !== 3) return fallback;
+  return `#${numbers(c)
+    .map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0'))
+    .join('')}`;
+}
+
+function opacityOf(dict: PDFDict): number {
+  const ca = dict.lookup(PDFName.of('CA'));
+  return ca instanceof PDFNumber ? ca.asNumber() : 1;
+}
+
+/** Grifo ou traço de outro programa, no formato do app. */
+function importForeign(dict: PDFDict, ref: string, page: number): Annotation | null {
+  const subtype = dict.lookup(PDFName.of('Subtype'));
+  if (!(subtype instanceof PDFName)) return null;
+  const flags = dict.lookup(PDFName.of('F'));
+  if (flags instanceof PDFNumber && flags.asNumber() & HIDDEN_FLAG) return null;
+  const base = { id: foreignId(ref), page, createdAt: 0, foreign: signature(dict) };
+
+  if (subtype.decodeText() === 'Highlight') {
+    const qp = dict.lookup(PDFName.of('QuadPoints'));
+    if (!(qp instanceof PDFArray) || qp.size() < 8) return null;
+    const n = numbers(qp);
+    const rects: Bounds[] = [];
+    for (let i = 0; i + 7 < n.length; i += 8) {
+      const xs = [n[i], n[i + 2], n[i + 4], n[i + 6]];
+      const ys = [n[i + 1], n[i + 3], n[i + 5], n[i + 7]];
+      rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+    }
+    return { ...base, kind: 'highlight', color: colorOf(dict, '#ffd60a'), rects };
+  }
+
+  if (subtype.decodeText() === 'Ink') {
+    const inkList = dict.lookup(PDFName.of('InkList'));
+    // Só traços de um caminho: os de vários ficam com o pdf.js (seriam apagados juntos).
+    if (!(inkList instanceof PDFArray) || inkList.size() !== 1) return null;
+    const path = inkList.lookup(0);
+    if (!(path instanceof PDFArray) || path.size() < 2) return null;
+    const n = numbers(path);
+    const points = [];
+    for (let i = 0; i + 1 < n.length; i += 2) points.push({ x: n[i], y: n[i + 1], pressure: 0.5 });
+    const bs = dict.lookup(PDFName.of('BS'));
+    const w = bs instanceof PDFDict ? bs.lookup(PDFName.of('W')) : null;
+    return {
+      ...base,
+      kind: 'ink',
+      tool: opacityOf(dict) < 0.7 ? 'highlighter' : 'pen',
+      color: colorOf(dict, '#000000'),
+      width: w instanceof PDFNumber ? w.asNumber() : 1,
+      points,
+    };
+  }
+  return null;
 }
 
 /** Anotações da etapa 1 (só Ink, sem /EstudoData). */

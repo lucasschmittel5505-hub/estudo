@@ -7,6 +7,11 @@
  */
 import type { Annotation } from './model';
 
+/** Prefixo dos ids de anotações de outros programas (ver pdfAnnotations.ts). */
+const FOREIGN = 'ext:';
+
+export type Changes = { upserts: Annotation[]; deletes: { id: string; sig?: string }[] };
+
 type Step = { removed: Annotation[]; added: Annotation[] };
 type Listener = () => void;
 
@@ -16,13 +21,59 @@ export class DocumentStore {
   private redoStack: Step[] = [];
   private pageListeners = new Map<number, Set<Listener>>();
   private listeners = new Set<Listener>();
+  /** O que está no arquivo do Drive (para saber o que mudou desde então). */
+  private baseline = new Map<string, Annotation>();
   revision = 0;
-  /** Se as anotações antigas do PDF já foram lidas (só então dá para regravar tudo). */
+  /** Se as anotações do PDF já foram lidas (antes disso não dá para saber o que mudou). */
   complete: boolean;
 
   constructor(initial: Annotation[] = [], complete = false) {
     for (const a of initial) this.byId.set(a.id, a);
     this.complete = complete;
+  }
+
+  /**
+   * Anotações lidas do PDF (o que está no Drive), mais as mudanças guardadas no
+   * aparelho que ainda não foram enviadas. Nada disso vira passo de desfazer.
+   */
+  loadFromFile(existing: Annotation[], pending?: Changes) {
+    const pages = new Set<number>();
+    this.baseline = new Map(existing.map((a) => [a.id, a]));
+    for (const a of existing) {
+      if (!this.byId.has(a.id)) {
+        this.byId.set(a.id, a);
+        pages.add(a.page);
+      }
+    }
+    if (pending) {
+      for (const d of pending.deletes) {
+        const a = this.byId.get(d.id);
+        if (a) pages.add(a.page);
+        this.byId.delete(d.id);
+      }
+      for (const a of pending.upserts) {
+        this.byId.set(a.id, a);
+        pages.add(a.page);
+      }
+    }
+    this.complete = true;
+    this.revision++;
+    this.notify([...pages]);
+  }
+
+  /** O que mudou em relação ao arquivo do Drive. */
+  changes(): Changes {
+    const upserts = this.all().filter((a) => this.baseline.get(a.id) !== a);
+    const deletes = [...this.baseline.values()]
+      .filter((a) => !this.byId.has(a.id))
+      .map((a) => (a.id.startsWith(FOREIGN) && a.foreign ? { id: a.id, sig: a.foreign } : { id: a.id }));
+    return { upserts, deletes };
+  }
+
+  /** Depois de enviar: o que foi enviado passa a ser o que está no Drive. */
+  markSynced(sent: Changes) {
+    for (const d of sent.deletes) this.baseline.delete(d.id);
+    for (const a of sent.upserts) this.baseline.set(a.id, a);
   }
 
   all(): Annotation[] {
@@ -35,20 +86,6 @@ export class DocumentStore {
 
   forPage(page: number): Annotation[] {
     return this.all().filter((a) => a.page === page);
-  }
-
-  /** Anotações antigas lidas do PDF entram sem virar passo de desfazer. */
-  loadExisting(existing: Annotation[]) {
-    const pages = new Set<number>();
-    for (const a of existing) {
-      if (!this.byId.has(a.id)) {
-        this.byId.set(a.id, a);
-        pages.add(a.page);
-      }
-    }
-    this.complete = true;
-    this.revision++;
-    this.notify([...pages]);
   }
 
   apply(step: Step, record = true) {

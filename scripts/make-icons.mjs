@@ -47,12 +47,12 @@ function png(size, pixel) {
   ]);
 }
 
-const plum = [106, 70, 194];
-const paper = [250, 248, 244];
-const rule = [182, 163, 230];
-const margin = [192, 112, 90];
+const plum = [10, 124, 255];
+const paper = [255, 255, 255];
+const rule = [196, 214, 240];
+const margin = [255, 90, 80];
 
-// Folha creme sobre roxo, com a linha da margem (o nome do app) e três linhas pautadas.
+// Folha branca sobre azul, com a linha da margem (o nome do app) e três linhas pautadas.
 function icon(u, v) {
   const inPage = u > 0.25 && u < 0.75 && v > 0.17 && v < 0.83;
   if (!inPage) return plum;

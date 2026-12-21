@@ -15,8 +15,8 @@ export async function createServices(): Promise<Services> {
   const drive = new HttpDriveClient(getAccessToken);
   const repo = new LibraryRepository(drive, store);
   // A gravação no PDF roda em segundo plano (Web Worker), sem travar a tela.
-  const saver = new SaveService(drive, store, repo.guard, async (pdf, annotations, mode) =>
-    (await import('./workers/pdfWorkerClient')).writeInWorker(pdf, annotations, mode),
+  const saver = new SaveService(drive, store, repo.guard, async (pdf, upserts, deletes) =>
+    (await import('./workers/pdfWorkerClient')).applyInWorker(pdf, upserts, deletes),
   );
   return { store, repo, saver };
 }

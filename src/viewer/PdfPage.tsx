@@ -1,61 +1,38 @@
 /**
- * Uma página do PDF: imagem do pdf.js + camada de anotações + camada "viva"
- * (o traço em andamento, o laço, a borracha e a seleção).
+ * Uma página do PDF: imagem do pdf.js + camada de grifos (multiplicar) + camada de
+ * traços + camada "viva" (o traço em andamento, o grifo sendo puxado, a borracha).
  *
- * Só o Apple Pencil (pointerType "pen") desenha; o dedo rola e dá zoom,
+ * Só o Apple Pencil (pointerType "pen") e o mouse anotam; o dedo rola e dá zoom,
  * a menos que "desenhar com o dedo" esteja ligado.
+ *
+ * Fluidez da caneta: cada movimento desenha só o pedacinho novo do traço na camada
+ * viva (nada é redesenhado do começo). Ao levantar a caneta, o traço definitivo,
+ * com o acabamento de pressão, entra na camada de traços por cima do que já existe.
  */
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnnotationMode, type PageViewport, type PDFPageProxy, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 import type { DocumentStore } from '../annotations/documentStore';
-import {
-  eraseInkArea,
-  hitByScribble,
-  hitTest,
-  isScribble,
-  recognizeShape,
-  selectWithLasso,
-  snapHighlight,
-  type TextLineBox,
-} from '../annotations/geometry';
-import {
-  annotationBounds,
-  mapAnnotation,
-  type Annotation,
-  type InkAnnotation,
-  type InkPoint,
-  type Pt,
-  type ShapeAnnotation,
-  type TextAnnotation,
-} from '../annotations/model';
+import { eraseInkArea, hitByScribble, hitTest, isScribble } from '../annotations/geometry';
+import type { Annotation, Bounds, HighlightAnnotation, InkAnnotation, InkPoint, Pt } from '../annotations/model';
+import { HIGHLIGHT_ALPHA, penDiameter } from '../annotations/render';
 import { Streamliner } from '../annotations/smoothing';
-import { PAPER_COLORS, type Preset, type Settings, type ToolId } from '../settings/settings';
-import { drawAnnotation, wrapText } from './canvasRender';
+import type { Preset, Settings, ToolId } from '../settings/settings';
+import { drawAnnotation } from './canvasRender';
 import type { PageSize, PDFDocumentProxy } from './pdfjs';
-import { textLineBoxes } from './textLines';
+import { buildPageText, glyphAt, rangeRects, type PageText } from './textChars';
 
 /** Limites de pixels por canvas: o Safari do iPad derruba a página se passar muito da memória. */
 const MAX_PDF_PIXELS = 7_000_000;
 const MAX_INK_PIXELS = 5_000_000;
-const HOLD_MS = 550;
-const TEXT_BOX_WIDTH = 230;
+/** Altura do grifo livre (em PDF sem texto, como escaneados), em pontos. */
+const FREE_HIGHLIGHT = 13;
 
-export type Selection = { page: number; ids: string[] };
-export type TextEdit = { page: number; id?: string; at?: Pt };
-
-/** Tudo o que a página precisa saber sobre a ferramenta e o estado do editor. */
 export type ToolContext = {
   tool: ToolId;
   preset: Preset | null;
   settings: Settings;
   fingerDraw: boolean;
-  selection: Selection | null;
-  setSelection: (s: Selection | null) => void;
-  revealed: Set<string>;
-  toggleTape: (id: string, page: number) => void;
-  editing: TextEdit | null;
-  setEditing: (e: TextEdit | null) => void;
 };
 
 type Props = {
@@ -70,7 +47,7 @@ type Props = {
   ctx: ToolContext;
   /** Durante o gesto de pinça, não renderiza de novo (só estica a imagem). */
   suspended: boolean;
-  /** Muda quando as anotações do app passam a ser escondidas do pdf.js (redesenha a página). */
+  /** Muda quando anotações passam a ser escondidas do pdf.js (redesenha a página). */
   hiddenVersion: number;
 };
 
@@ -85,40 +62,37 @@ function releaseCanvas(c: HTMLCanvasElement) {
 }
 
 const newId = () => crypto.randomUUID();
+const isHighlight = (a: Annotation) => a.kind === 'highlight' || (a.kind === 'ink' && a.tool === 'highlighter');
 
 /** O que está acontecendo com a caneta agora. */
 type Gesture =
   | {
-      kind: 'ink';
+      kind: 'pen';
       id: number;
+      /** Pontos em pixels da tela (css) e em pontos do PDF. */
+      css: InkPoint[];
       points: InkPoint[];
       smoother: Streamliner;
       start: number;
-      lastMove: number;
-      anchor: Pt;
-      holdTimer: number;
-      shape: ShapeAnnotation | null;
     }
-  | { kind: 'shape'; id: number; from: Pt; to: Pt }
-  | { kind: 'tape'; id: number; from: Pt; to: Pt }
-  | { kind: 'erase'; id: number; at: Pt; batch: ReturnType<DocumentStore['batch']> }
-  | { kind: 'lasso'; id: number; path: Pt[] }
-  | { kind: 'move'; id: number; from: Pt; originals: Annotation[]; batch: ReturnType<DocumentStore['batch']> }
-  | { kind: 'resize'; id: number; anchor: Pt; from: Pt; originals: Annotation[]; batch: ReturnType<DocumentStore['batch']> }
-  | { kind: 'tap'; id: number; at: Pt; start: number };
+  | { kind: 'highlight'; id: number; from: Pt; to: Pt; anchor: number | null; rects: Bounds[] }
+  | { kind: 'erase'; id: number; at: Pt; batch: ReturnType<DocumentStore['batch']> };
 
 function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, hiddenVersion }: Props) {
   const cssW = size.width * scale;
   const cssH = size.height * scale;
   const holderRef = useRef<HTMLDivElement>(null);
+  const markRef = useRef<HTMLCanvasElement>(null);
   const inkRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
   const [page, setPage] = useState<PDFPageProxy | null>(null);
   const hasImage = useRef(false);
-  const textLines = useRef<Promise<TextLineBox[]> | null>(null);
+  const text = useRef<Promise<PageText> | null>(null);
+  const textReady = useRef<PageText | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef(0);
-  const paper = ctx.settings.paper;
+  /** Traço recém-terminado: entra por cima sem redesenhar a página toda. */
+  const appendOnly = useRef<Annotation | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -138,6 +112,32 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     return { x, y };
   };
 
+  const loadText = () => {
+    if (!page) return null;
+    if (!text.current) {
+      text.current = page.getTextContent().then((c) => {
+        const t = buildPageText(c.items, c.styles as never);
+        textReady.current = t;
+        return t;
+      });
+    }
+    return text.current;
+  };
+
+  // Com o marca-texto na mão, já prepara as letras da página (o grifo começa na hora).
+  const tool = ctx.tool;
+  useEffect(() => {
+    if (tool !== 'highlighter' || !page || text.current) return;
+    const idle = window.setTimeout(() => {
+      text.current = page.getTextContent().then((c) => {
+        const t = buildPageText(c.items, c.styles as never);
+        textReady.current = t;
+        return t;
+      });
+    }, 120);
+    return () => window.clearTimeout(idle);
+  }, [tool, page]);
+
   // Imagem da página: renderiza num canvas novo e só troca quando estiver pronto (sem piscar).
   useEffect(() => {
     if (!page || suspended) return;
@@ -151,13 +151,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
         canvas.className = 'page-image';
-        const colors = PAPER_COLORS[paper];
-        task = page.render({
-          canvas,
-          viewport,
-          annotationMode: AnnotationMode.ENABLE_STORAGE,
-          ...(colors ? { pageColors: colors } : {}),
-        });
+        task = page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE_STORAGE });
         try {
           await task.promise;
         } catch {
@@ -183,152 +177,113 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
       window.clearTimeout(timer);
       task?.cancel();
     };
-  }, [page, scale, suspended, size, hiddenVersion, paper]);
+  }, [page, scale, suspended, size, hiddenVersion]);
 
   // Ao sair da tela, libera a memória das imagens.
   useEffect(() => {
     const holder = holderRef.current;
-    const inkCanvas = inkRef.current;
-    const liveCanvas = liveRef.current;
+    const canvases = [markRef.current, inkRef.current, liveRef.current];
     return () => {
-      if (liveCanvas) releaseCanvas(liveCanvas);
       holder?.querySelectorAll('canvas.page-image').forEach((c) => releaseCanvas(c as HTMLCanvasElement));
-      if (inkCanvas) releaseCanvas(inkCanvas);
+      for (const c of canvases) if (c) releaseCanvas(c);
     };
   }, []);
 
-  const editingId = ctx.editing?.page === index ? ctx.editing.id : undefined;
-  const revealed = ctx.revealed;
-
-  // Camada de anotações: redesenha quando muda o zoom ou as anotações desta página.
+  // Camadas de anotações: redesenham quando muda o zoom ou as anotações desta página.
   useEffect(() => {
-    const canvas = inkRef.current;
-    if (!canvas || !vp) return;
+    const inkCanvas = inkRef.current;
+    const markCanvas = markRef.current;
+    if (!inkCanvas || !markCanvas || !vp) return;
+    const map = (p: Pt) => {
+      const [x, y] = vp.convertToViewportPoint(p.x, p.y) as [number, number];
+      return { x, y };
+    };
     const redraw = () => {
-      const dpr = window.devicePixelRatio || 1;
-      const k = capScale(size, scale * dpr, MAX_INK_PIXELS) / scale;
-      const w = Math.floor(cssW * k);
-      const h = Math.floor(cssH * k);
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
+      const added = appendOnly.current;
+      appendOnly.current = null;
+      if (added && !isHighlight(added) && inkCanvas.width > 0) {
+        const c2d = prepareCanvas(inkCanvas, size, scale, false);
+        if (c2d) drawAnnotation(c2d, added, map, scale);
+        return;
       }
-      const c2d = canvas.getContext('2d');
-      if (!c2d) return;
-      c2d.setTransform(1, 0, 0, 1, 0, 0);
-      c2d.clearRect(0, 0, w, h);
-      c2d.setTransform(k, 0, 0, k, 0, 0);
-      const map = (p: Pt) => {
-        const [x, y] = vp.convertToViewportPoint(p.x, p.y) as [number, number];
-        return { x, y };
-      };
-      const skip = editingId ? new Set([editingId]) : undefined;
-      // Marca-texto embaixo, o resto por cima.
       const list = ink.forPage(index);
-      const low = list.filter((a) => a.kind === 'ink' && a.tool === 'highlighter');
-      const high = list.filter((a) => !(a.kind === 'ink' && a.tool === 'highlighter'));
-      for (const a of [...low, ...high]) drawAnnotation(c2d, a, map, scale, { revealedTapes: revealed, skip });
+      const marks = list.filter(isHighlight);
+      const rest = list.filter((a) => !isHighlight(a));
+      // A camada de grifos só ocupa memória se a página tiver grifos.
+      if (marks.length) {
+        const m2d = prepareCanvas(markCanvas, size, scale, true);
+        if (m2d) for (const a of marks) drawAnnotation(m2d, a, map, scale);
+      } else releaseCanvas(markCanvas);
+      const c2d = prepareCanvas(inkCanvas, size, scale, true);
+      if (c2d) for (const a of rest) drawAnnotation(c2d, a, map, scale);
     };
     if (!suspended) redraw();
     return ink.subscribePage(index, redraw);
-  }, [vp, ink, index, scale, size, cssW, cssH, suspended, revealed, editingId]);
+  }, [vp, ink, index, scale, size, suspended]);
 
   // ---------------------------------------------------------- camada viva
 
-  const selectionHere = ctx.selection?.page === index ? ctx.selection : null;
+  const liveContext = () => (liveRef.current ? prepareCanvas(liveRef.current, size, scale, false) : null);
 
-  const selectionBounds = (): [number, number, number, number] | null => {
-    if (!selectionHere) return null;
-    const anns = selectionHere.ids.map((id) => ink.get(id)).filter((a): a is Annotation => !!a);
-    if (anns.length === 0) return null;
-    const b = anns.map(annotationBounds);
-    return [Math.min(...b.map((x) => x[0])), Math.min(...b.map((x) => x[1])), Math.max(...b.map((x) => x[2])), Math.max(...b.map((x) => x[3]))];
+  const clearLive = () => {
+    const canvas = liveRef.current;
+    if (!canvas) return;
+    const c2d = canvas.getContext('2d');
+    c2d?.setTransform(1, 0, 0, 1, 0, 0);
+    c2d?.clearRect(0, 0, canvas.width, canvas.height);
   };
 
-  /** Caixa da seleção na tela (css): esquerda, topo, direita, base. */
-  const selectionCss = () => {
-    const b = selectionBounds();
-    if (!b || !vp) return null;
-    const p1 = toCss({ x: b[0], y: b[3] });
-    const p2 = toCss({ x: b[2], y: b[1] });
-    return { l: Math.min(p1.x, p2.x) - 6, t: Math.min(p1.y, p2.y) - 6, r: Math.max(p1.x, p2.x) + 6, b: Math.max(p1.y, p2.y) + 6 };
+  /** Desenha só o trecho novo do traço: do meio do segmento anterior ao meio do atual. */
+  const penSegment = (g: Extract<Gesture, { kind: 'pen' }>, from: number) => {
+    const c2d = liveContext();
+    const preset = ctx.preset;
+    if (!c2d || !preset) return;
+    const pts = g.css;
+    c2d.strokeStyle = preset.color;
+    c2d.lineCap = 'round';
+    c2d.lineJoin = 'round';
+    for (let i = Math.max(1, from); i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      c2d.lineWidth = Math.max(0.5, penDiameter(preset.width, b.pressure) * scale);
+      c2d.beginPath();
+      if (i === 1) {
+        c2d.moveTo(a.x, a.y);
+        c2d.lineTo((a.x + b.x) / 2, (a.y + b.y) / 2);
+      } else {
+        const p = pts[i - 2];
+        c2d.moveTo((p.x + a.x) / 2, (p.y + a.y) / 2);
+        c2d.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      }
+      c2d.stroke();
+    }
   };
 
   const paintLive = () => {
     frame.current = 0;
-    const canvas = liveRef.current;
-    const inkCanvas = inkRef.current;
-    if (!canvas || !vp || !inkCanvas) return;
-    if (canvas.width !== inkCanvas.width || canvas.height !== inkCanvas.height) {
-      canvas.width = inkCanvas.width;
-      canvas.height = inkCanvas.height;
-    }
-    const c2d = canvas.getContext('2d');
-    if (!c2d) return;
-    const k = canvas.width / cssW;
-    c2d.setTransform(1, 0, 0, 1, 0, 0);
-    c2d.clearRect(0, 0, canvas.width, canvas.height);
-    c2d.setTransform(k, 0, 0, k, 0, 0);
     const g = gesture.current;
-    const preset = ctx.preset;
-    const tint = getComputedStyle(canvas).getPropertyValue('--tint') || '#6a46c2';
-
-    if (g?.kind === 'ink' && preset) {
-      const preview: Annotation = g.shape ?? {
-        id: 'live',
-        page: index,
-        kind: 'ink',
-        tool: ctx.tool as InkAnnotation['tool'],
-        color: preset.color,
-        width: preset.width,
-        points: g.points,
-        createdAt: 0,
-      };
-      drawAnnotation(c2d, preview, toCss, scale);
-    } else if (g?.kind === 'shape' && preset) {
-      drawAnnotation(c2d, makeShape(g.from, g.to), toCss, scale);
-    } else if (g?.kind === 'tape' && preset) {
-      drawAnnotation(c2d, makeTape(g.from, g.to), toCss, scale);
-    } else if (g?.kind === 'lasso') {
+    if (!g || g.kind === 'pen') return;
+    clearLive();
+    const c2d = liveContext();
+    if (!c2d) return;
+    if (g.kind === 'highlight' && ctx.preset) {
       c2d.save();
-      c2d.setLineDash([5, 5]);
-      c2d.strokeStyle = tint;
-      c2d.lineWidth = 1.5;
-      c2d.fillStyle = 'rgba(106, 70, 194, 0.06)';
-      c2d.beginPath();
-      g.path.forEach((p, i) => {
-        const q = toCss(p);
-        if (i === 0) c2d.moveTo(q.x, q.y);
-        else c2d.lineTo(q.x, q.y);
-      });
-      c2d.closePath();
-      c2d.fill();
-      c2d.stroke();
+      c2d.globalAlpha = HIGHLIGHT_ALPHA;
+      c2d.fillStyle = ctx.preset.color;
+      for (const r of g.rects) {
+        const p = toCss({ x: r[0], y: r[3] });
+        const q = toCss({ x: r[2], y: r[1] });
+        c2d.fillRect(Math.min(p.x, q.x), Math.min(p.y, q.y), Math.abs(q.x - p.x), Math.abs(q.y - p.y));
+      }
       c2d.restore();
-    } else if (g?.kind === 'erase') {
+    } else if (g.kind === 'erase') {
       const q = toCss(g.at);
       c2d.save();
-      c2d.strokeStyle = 'rgba(60, 50, 80, 0.55)';
-      c2d.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      c2d.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+      c2d.fillStyle = 'rgba(255, 255, 255, 0.5)';
       c2d.lineWidth = 1;
       c2d.beginPath();
       c2d.arc(q.x, q.y, ctx.settings.eraser.size, 0, Math.PI * 2);
-      c2d.fill();
-      c2d.stroke();
-      c2d.restore();
-    }
-
-    const box = selectionCss();
-    if (box && g?.kind !== 'lasso') {
-      c2d.save();
-      c2d.setLineDash([6, 4]);
-      c2d.strokeStyle = tint;
-      c2d.lineWidth = 1.5;
-      c2d.strokeRect(box.l, box.t, box.r - box.l, box.b - box.t);
-      c2d.setLineDash([]);
-      c2d.fillStyle = '#fff';
-      c2d.beginPath();
-      c2d.arc(box.r, box.b, 7, 0, Math.PI * 2);
       c2d.fill();
       c2d.stroke();
       c2d.restore();
@@ -339,62 +294,10 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     if (!frame.current) frame.current = requestAnimationFrame(paintLive);
   };
 
-  // A seleção muda (ou some): redesenha a camada viva e reposiciona o balão da seleção.
-  const [, bump] = useState(0);
-  const hasSelection = !!selectionHere;
-  useEffect(() => {
-    schedulePaint();
-    if (!hasSelection) return;
-    return ink.subscribePage(index, () => {
-      schedulePaint();
-      bump((n) => n + 1);
-    });
-  });
-
-  // ---------------------------------------------------------- formas e fita
-
-  const makeShape = (from: Pt, to: Pt): ShapeAnnotation => {
-    const kind = ctx.settings.shape.kind;
-    const preset = ctx.preset!;
-    let points: Pt[];
-    if (kind === 'triangle') {
-      const x0 = Math.min(from.x, to.x);
-      const x1 = Math.max(from.x, to.x);
-      const y0 = Math.min(from.y, to.y);
-      const y1 = Math.max(from.y, to.y);
-      points = [
-        { x: (x0 + x1) / 2, y: y1 },
-        { x: x0, y: y0 },
-        { x: x1, y: y0 },
-      ];
-    } else points = [from, to];
-    return {
-      id: newId(),
-      page: index,
-      kind: 'shape',
-      shape: kind,
-      tool: 'pen',
-      color: preset.color,
-      width: preset.width,
-      points,
-      fill: ctx.settings.shape.fill,
-      createdAt: Date.now(),
-    };
-  };
-
-  const makeTape = (from: Pt, to: Pt) => ({
-    id: newId(),
-    page: index,
-    kind: 'tape' as const,
-    color: ctx.preset!.color,
-    width: ctx.preset!.width,
-    points: [from, to] as [Pt, Pt],
-    createdAt: Date.now(),
-  });
-
   // ---------------------------------------------------------- entrada
 
-  const drawingInput = (e: React.PointerEvent) => e.pointerType === 'pen' || e.pointerType === 'mouse' || (ctx.fingerDraw && e.pointerType === 'touch');
+  const drawingInput = (e: React.PointerEvent) =>
+    e.pointerType === 'pen' || e.pointerType === 'mouse' || (ctx.fingerDraw && e.pointerType === 'touch');
 
   const local = (e: PointerEvent | React.PointerEvent) => {
     const rect = liveRef.current!.getBoundingClientRect();
@@ -402,18 +305,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     return { x: ((e.clientX - rect.left) * cssW) / rect.width, y: ((e.clientY - rect.top) * cssH) / rect.height };
   };
 
-  const tapeAt = (p: Pt) => {
-    const r = 4 / scale;
-    return ink.forPage(index).find((a) => a.kind === 'tape' && hitTest(a, p, r));
-  };
-
-  const textAt = (p: Pt) => ink.forPage(index).find((a): a is TextAnnotation => a.kind === 'text' && hitTest(a, p, 2 / scale));
-
   const eraseAt = (g: Extract<Gesture, { kind: 'erase' }>, p: Pt) => {
     const r = ctx.settings.eraser.size / scale;
     const onlyHighlighter = ctx.settings.eraser.highlighterOnly;
     for (const a of ink.forPage(index)) {
-      if (onlyHighlighter && !(a.kind === 'ink' && a.tool === 'highlighter')) continue;
+      if (onlyHighlighter && !isHighlight(a)) continue;
       if (!hitTest(a, p, r)) continue;
       if (ctx.settings.eraser.mode === 'area' && a.kind === 'ink') {
         const pieces = eraseInkArea(a, p, r, newId);
@@ -422,442 +318,215 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     }
   };
 
-  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!vp || gesture.current) return;
-    const p = toPdf(local(e));
-    if (!drawingInput(e)) {
-      // Dedo: só um toque rápido na fita (para mostrar/esconder); o resto rola a página.
-      if (tapeAt(p)) gesture.current = { kind: 'tap', id: e.pointerId, at: p, start: performance.now() };
-      return;
+  /** Atualiza o grifo enquanto a caneta anda: segue as letras ou, sem texto, uma faixa reta. */
+  const updateHighlight = (g: Extract<Gesture, { kind: 'highlight' }>) => {
+    const t = textReady.current;
+    const tol = 10 / scale;
+    if (t && t.glyphs.length) {
+      if (g.anchor === null) g.anchor = glyphAt(t, g.from, tol);
+      if (g.anchor !== null) {
+        const end = glyphAt(t, g.to, tol * 2.5);
+        if (end !== null) g.rects = rangeRects(t, g.anchor, end);
+        return;
+      }
     }
+    const h = FREE_HIGHLIGHT / 2;
+    g.rects = [[Math.min(g.from.x, g.to.x), g.from.y - h, Math.max(g.from.x, g.to.x), g.from.y + h]];
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!vp || gesture.current || !drawingInput(e)) return;
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       /* ponteiro já encerrado */
     }
-    const tool = ctx.tool;
     const id = e.pointerId;
+    const css = local(e);
+    const p = toPdf(css);
 
-    // Com uma seleção nesta página: arrastar move, a alça redimensiona, fora dela desfaz.
-    if (selectionHere) {
-      const box = selectionCss();
-      const css = local(e);
-      if (box) {
-        const originals = selectionHere.ids.map((i) => ink.get(i)).filter((a): a is Annotation => !!a);
-        if (Math.hypot(css.x - box.r, css.y - box.b) < 22) {
-          const b = selectionBounds()!;
-          gesture.current = { kind: 'resize', id, anchor: { x: b[0], y: b[3] }, from: p, originals, batch: ink.batch() };
-          return;
-        }
-        if (css.x >= box.l && css.x <= box.r && css.y >= box.t && css.y <= box.b) {
-          gesture.current = { kind: 'move', id, from: p, originals, batch: ink.batch() };
-          return;
-        }
-      }
-      ctx.setSelection(null);
-      if (tool !== 'lasso') return;
-    } else if (ctx.selection) ctx.setSelection(null);
-
-    if (ctx.editing) {
-      ctx.setEditing(null);
-      return;
-    }
-
-    switch (tool) {
-      case 'pen':
-      case 'pencil':
-      case 'highlighter': {
-        const smoother = new Streamliner(ctx.settings.smoothing, 0.6);
-        const first = smoother.push({ ...local(e), pressure: e.pressure || 0.5 })!;
-        const now = performance.now();
-        const g: Gesture = {
-          kind: 'ink',
+    switch (ctx.tool) {
+      case 'pen': {
+        const smoother = new Streamliner(0.18, 0.35);
+        const first = smoother.push({ ...css, pressure: e.pressure || 0.5 })!;
+        gesture.current = {
+          kind: 'pen',
           id,
+          css: [first],
           points: [{ ...toPdf(first), pressure: first.pressure }],
           smoother,
-          start: now,
-          lastMove: now,
-          anchor: local(e),
-          holdTimer: 0,
-          shape: null,
+          start: performance.now(),
         };
-        gesture.current = g;
-        armHold(g);
+        clearLive();
+        // Um ponto já aparece no toque.
+        const c2d = liveContext();
+        if (c2d && ctx.preset) {
+          c2d.fillStyle = ctx.preset.color;
+          c2d.beginPath();
+          c2d.arc(first.x, first.y, (penDiameter(ctx.preset.width, first.pressure) * scale) / 2, 0, Math.PI * 2);
+          c2d.fill();
+        }
         break;
       }
-      case 'shape':
-        gesture.current = { kind: 'shape', id, from: p, to: p };
-        break;
-      case 'tape': {
-        const hit = tapeAt(p);
-        if (hit) gesture.current = { kind: 'tap', id, at: p, start: performance.now() };
-        else gesture.current = { kind: 'tape', id, from: p, to: p };
+      case 'highlighter': {
+        const g: Gesture = { kind: 'highlight', id, from: p, to: p, anchor: null, rects: [] };
+        gesture.current = g;
+        if (!textReady.current) {
+          void loadText()?.then(() => {
+            if (gesture.current === g) {
+              updateHighlight(g);
+              schedulePaint();
+            }
+          });
+        }
         break;
       }
       case 'eraser': {
         const g: Gesture = { kind: 'erase', id, at: p, batch: ink.batch() };
         gesture.current = g;
         eraseAt(g, p);
+        schedulePaint();
         break;
       }
-      case 'lasso':
-        gesture.current = { kind: 'lasso', id, path: [p] };
-        break;
-      case 'text':
-        gesture.current = { kind: 'tap', id, at: p, start: performance.now() };
-        break;
     }
-    schedulePaint();
-  };
-
-  /** Segurar a caneta parada no fim do traço: vira forma certinha. */
-  const armHold = (g: Extract<Gesture, { kind: 'ink' }>) => {
-    window.clearTimeout(g.holdTimer);
-    if (!ctx.settings.holdToShape || ctx.tool === 'highlighter') return;
-    g.holdTimer = window.setTimeout(() => {
-      if (gesture.current !== g || g.points.length < 4) return;
-      const rec = recognizeShape(g.points);
-      if (!rec || !ctx.preset) return;
-      g.shape = {
-        id: newId(),
-        page: index,
-        kind: 'shape',
-        shape: rec.shape,
-        tool: ctx.tool as ShapeAnnotation['tool'],
-        color: ctx.preset.color,
-        width: ctx.preset.width,
-        points: rec.points,
-        fill: false,
-        createdAt: Date.now(),
-      };
-      schedulePaint();
-    }, HOLD_MS);
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const g = gesture.current;
     if (!g || g.id !== e.pointerId || !vp) return;
-    if (g.kind === 'tap') {
-      if (Math.hypot(toPdf(local(e)).x - g.at.x, toPdf(local(e)).y - g.at.y) * scale > 8) gesture.current = null;
-      return;
-    }
     e.preventDefault();
     const native = e.nativeEvent;
     const coalesced = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [];
     const events = coalesced.length ? coalesced : [native];
     switch (g.kind) {
-      case 'ink': {
-        if (g.shape) {
-          // Forma reconhecida: a ponta da caneta ajusta o tamanho.
-          const p = toPdf(local(native));
-          if (g.shape.shape === 'line' || g.shape.shape === 'rect' || g.shape.shape === 'ellipse') {
-            g.shape = { ...g.shape, points: [g.shape.points[0], p] };
-          }
-          break;
-        }
+      case 'pen': {
+        const from = g.css.length;
         for (const ev of events) {
           const s = g.smoother.push({ ...local(ev), pressure: ev.pressure || 0.5 });
-          if (s) g.points.push({ ...toPdf(s), pressure: s.pressure });
+          if (!s) continue;
+          g.css.push(s);
+          g.points.push({ ...toPdf(s), pressure: s.pressure });
         }
-        const css = local(native);
-        if (Math.hypot(css.x - g.anchor.x, css.y - g.anchor.y) > 3) {
-          g.anchor = css;
-          armHold(g);
-        }
+        if (g.css.length > from) penSegment(g, from);
         break;
       }
-      case 'shape':
-      case 'tape': {
-        let to = toPdf(local(native));
-        if (g.kind === 'tape' && Math.abs(to.y - g.from.y) < 8 / scale) to = { x: to.x, y: g.from.y };
-        g.to = to;
+      case 'highlight':
+        g.to = toPdf(local(native));
+        if (textReady.current) updateHighlight(g);
+        schedulePaint();
         break;
-      }
-      case 'erase':
+      case 'erase': {
+        // Movimento rápido: apaga também no caminho entre um ponto e outro.
         for (const ev of events) {
           const p = toPdf(local(ev));
-          // Movimento rápido: apaga também no caminho entre um ponto e o próximo.
+          const dist = Math.hypot(p.x - g.at.x, p.y - g.at.y);
           const step = Math.max(1, ctx.settings.eraser.size / scale / 2);
-          const n = Math.min(40, Math.ceil(Math.hypot(p.x - g.at.x, p.y - g.at.y) / step));
+          const n = Math.min(40, Math.ceil(dist / step));
           for (let i = 1; i <= n; i++) eraseAt(g, { x: g.at.x + ((p.x - g.at.x) * i) / n, y: g.at.y + ((p.y - g.at.y) * i) / n });
           g.at = p;
         }
-        break;
-      case 'lasso':
-        g.path.push(toPdf(local(native)));
-        break;
-      case 'move': {
-        const p = toPdf(local(native));
-        const dx = p.x - g.from.x;
-        const dy = p.y - g.from.y;
-        g.batch.replace(
-          g.originals.map((a) => a.id),
-          g.originals.map((a) => mapAnnotation(a, (q) => ({ x: q.x + dx, y: q.y + dy }))),
-        );
-        break;
-      }
-      case 'resize': {
-        const p = toPdf(local(native));
-        const d0 = Math.hypot(g.from.x - g.anchor.x, g.from.y - g.anchor.y);
-        const d1 = Math.hypot(p.x - g.anchor.x, p.y - g.anchor.y);
-        const s = Math.max(0.15, Math.min(8, d0 > 0 ? d1 / d0 : 1));
-        const f = (q: Pt) => ({ x: g.anchor.x + (q.x - g.anchor.x) * s, y: g.anchor.y + (q.y - g.anchor.y) * s });
-        g.batch.replace(
-          g.originals.map((a) => a.id),
-          g.originals.map((a) => mapAnnotation(a, f, s)),
-        );
+        schedulePaint();
         break;
       }
     }
-    schedulePaint();
   };
 
-  const finish = async (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const finish = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
     const g = gesture.current;
     if (!g || g.id !== e.pointerId) return;
     gesture.current = null;
-    const preset = ctx.preset;
-    switch (g.kind) {
-      case 'tap': {
-        const quick = performance.now() - g.start < 500;
-        if (!quick) break;
-        const tape = tapeAt(g.at);
-        if (tape) {
-          ctx.toggleTape(tape.id, index);
-          break;
-        }
-        if (ctx.tool === 'text' && drawingInput(e)) {
-          const hit = textAt(g.at);
-          ctx.setEditing(hit ? { page: index, id: hit.id } : { page: index, at: g.at });
-        }
-        break;
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = 0;
+
+    if (g.kind === 'pen') {
+      const preset = ctx.preset;
+      if (cancelled || !preset) {
+        clearLive();
+        return;
       }
-      case 'ink': {
-        window.clearTimeout(g.holdTimer);
-        if (g.shape) {
-          ink.add(g.shape);
-          break;
+      const end = g.smoother.end();
+      if (end) g.points.push({ ...toPdf(end), pressure: end.pressure });
+      const duration = performance.now() - g.start;
+      // Rabisco por cima de algo: apaga (como no GoodNotes).
+      if (ctx.settings.scribbleErase && isScribble(g.points, duration)) {
+        const hit = hitByScribble(ink.forPage(index), g.points, 4 / scale + preset.width);
+        if (hit.length) {
+          clearLive();
+          ink.remove(hit);
+          return;
         }
-        const tail = g.smoother.end();
-        if (tail) g.points.push({ ...toPdf(tail), pressure: tail.pressure });
-        if (!preset) break;
-        const duration = performance.now() - g.start;
-        // Toque rápido sobre uma fita: abre/fecha a fita em vez de fazer um ponto.
-        const span = g.points.reduce((m, p) => Math.max(m, Math.hypot(p.x - g.points[0].x, p.y - g.points[0].y)), 0);
-        if (span * scale < 4 && duration < 350) {
-          const tape = tapeAt(g.points[0]);
-          if (tape) {
-            ctx.toggleTape(tape.id, index);
-            break;
-          }
-        }
-        // Rabisco por cima: apaga o que estiver embaixo.
-        if (ctx.settings.scribbleErase && ctx.tool !== 'highlighter' && isScribble(g.points, duration)) {
-          const hits = hitByScribble(ink.forPage(index), g.points, 2);
-          if (hits.length) {
-            ink.remove(hits);
-            break;
-          }
-        }
-        let stroke: InkAnnotation = {
-          id: newId(),
-          page: index,
-          kind: 'ink',
-          tool: ctx.tool as InkAnnotation['tool'],
-          color: preset.color,
-          width: preset.width,
-          points: g.points,
-          createdAt: Date.now(),
-        };
-        if (ctx.tool === 'highlighter' && ctx.settings.snapHighlighter && page) {
-          textLines.current ??= page.getTextContent().then((t) => textLineBoxes(t.items), () => []);
-          const snapped = snapHighlight(g.points, await textLines.current);
-          if (snapped) {
-            stroke = { ...stroke, width: snapped.width, points: snapped.points.map((p) => ({ ...p, pressure: 0.5 })) };
-          }
-        }
-        ink.add(stroke);
-        break;
       }
-      case 'shape': {
-        if (Math.hypot(g.to.x - g.from.x, g.to.y - g.from.y) * scale > 4) ink.add(makeShape(g.from, g.to));
-        break;
-      }
-      case 'tape': {
-        if (Math.hypot(g.to.x - g.from.x, g.to.y - g.from.y) * scale > 6) ink.add(makeTape(g.from, g.to));
-        break;
-      }
-      case 'erase':
-      case 'move':
-      case 'resize':
-        g.batch.commit();
-        break;
-      case 'lasso': {
-        const ids = selectWithLasso(ink.forPage(index), g.path);
-        ctx.setSelection(ids.length ? { page: index, ids } : null);
-        break;
-      }
+      const stroke: InkAnnotation = {
+        id: newId(),
+        page: index,
+        kind: 'ink',
+        tool: 'pen',
+        color: preset.color,
+        width: preset.width,
+        points: g.points,
+        createdAt: Date.now(),
+      };
+      appendOnly.current = stroke;
+      ink.add(stroke);
+      clearLive();
+      return;
     }
-    schedulePaint();
+
+    clearLive();
+    if (g.kind === 'highlight') {
+      if (cancelled || !ctx.preset) return;
+      updateHighlight(g);
+      const rects = g.rects.filter((r) => r[2] - r[0] > 1);
+      if (rects.length === 0) return;
+      const mark: HighlightAnnotation = {
+        id: newId(),
+        page: index,
+        kind: 'highlight',
+        color: ctx.preset.color,
+        rects,
+        createdAt: Date.now(),
+      };
+      ink.add(mark);
+    } else if (g.kind === 'erase') {
+      g.batch.commit();
+    }
   };
 
-  // ---------------------------------------------------------- seleção e texto
-
-  const box = selectionHere ? selectionCss() : null;
-  const recolor = (color: string) => {
-    if (!selectionHere) return;
-    const anns = selectionHere.ids.map((id) => ink.get(id)).filter((a): a is Annotation => !!a);
-    ink.replace(
-      anns.map((a) => a.id),
-      anns.map((a) => ({ ...a, color })),
-    );
-  };
-
-  const paperClass = paper === 'claro' ? 'page' : `page paper-${paper}`;
+  const cursor = ctx.tool === 'eraser' ? 'cell' : ctx.tool === 'highlighter' ? 'text' : 'crosshair';
 
   return (
-    <div ref={holderRef} className={paperClass} style={{ top, left, width: cssW, height: cssH }} aria-label={`Página ${index + 1}`} data-page={index}>
-      <canvas ref={inkRef} className="page-ink" />
+    <div ref={holderRef} className="page" style={{ top, left, width: cssW, height: cssH }}>
+      <canvas ref={markRef} className="page-marks" style={{ width: cssW, height: cssH }} />
+      <canvas ref={inkRef} className="page-ink" style={{ width: cssW, height: cssH }} />
       <canvas
         ref={liveRef}
-        className={ctx.fingerDraw ? 'page-live finger-draw' : 'page-live'}
-        data-tool={ctx.tool}
+        className="page-live"
+        style={{ width: cssW, height: cssH, cursor }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={(e) => void finish(e)}
-        onPointerCancel={(e) => void finish(e)}
+        onPointerUp={(e) => finish(e)}
+        onPointerCancel={(e) => finish(e, true)}
       />
-      {box && (
-        <div className="selection-bar" style={{ left: Math.max(0, (box.l + box.r) / 2), top: Math.max(0, box.t - 50) }}>
-          {(ctx.settings.presets.pen.colors ?? []).map((c) => (
-            <button key={c} className="swatch small" style={{ background: c }} onClick={() => recolor(c)} aria-label="Mudar cor" />
-          ))}
-          <span className="bar-divider" />
-          <button
-            className="selection-action"
-            onClick={() => {
-              ink.remove(selectionHere!.ids);
-              ctx.setSelection(null);
-            }}
-          >
-            Apagar
-          </button>
-        </div>
-      )}
-      {ctx.editing?.page === index && vp && (
-        <TextEditor
-          key={ctx.editing.id ?? `${ctx.editing.at?.x},${ctx.editing.at?.y}`}
-          edit={ctx.editing}
-          ink={ink}
-          index={index}
-          scale={scale}
-          toCss={toCss}
-          preset={ctx.settings.presets.text}
-          pageWidth={size.width}
-          onDone={() => ctx.setEditing(null)}
-        />
-      )}
     </div>
   );
 }
 
-function TextEditor({
-  edit,
-  ink,
-  index,
-  scale,
-  toCss,
-  preset,
-  pageWidth,
-  onDone,
-}: {
-  edit: TextEdit;
-  ink: DocumentStore;
-  index: number;
-  scale: number;
-  toCss: (p: Pt) => Pt;
-  preset: Preset;
-  pageWidth: number;
-  onDone: () => void;
-}) {
-  const existing = edit.id ? (ink.get(edit.id) as TextAnnotation | undefined) : undefined;
-  const [text, setText] = useState(existing ? existing.lines.join('\n') : '');
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const width = Math.min(TEXT_BOX_WIDTH, pageWidth - 20);
-  const base = existing ?? {
-    // Caixa nova perto da borda direita: recua para caber na página.
-    x: Math.max(10, Math.min(edit.at!.x, pageWidth - width - 10)),
-    y: edit.at!.y + preset.width * 0.6,
-    width,
-    fontSize: preset.width,
-    color: preset.color,
-  };
-  const pos = toCss({ x: base.x, y: base.y });
-  const done = useRef(false);
-
-  useEffect(() => {
-    ref.current?.focus();
-  }, []);
-
-  const textRef = useRef(text);
-  textRef.current = text;
-
-  /** Grava o texto (sem fechar). Também roda se a caixa sumir de repente. */
-  const save = () => {
-    if (done.current) return;
-    const clean = textRef.current.replace(/\s+$/, '');
-    if (existing) {
-      if (clean === existing.lines.join('\n')) return;
-      done.current = true;
-      if (!clean) ink.remove([existing.id]);
-      else ink.replace([existing.id], [{ ...existing, lines: wrapText(clean, existing.fontSize, existing.width) }]);
-    } else if (clean) {
-      done.current = true;
-      ink.add({
-        id: newId(),
-        page: index,
-        kind: 'text',
-        x: base.x,
-        y: base.y,
-        width: base.width,
-        fontSize: base.fontSize,
-        color: base.color,
-        lines: wrapText(clean, base.fontSize, base.width),
-        createdAt: Date.now(),
-      });
-    }
-  };
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  useEffect(() => () => saveRef.current(), []);
-
-  const commit = () => {
-    save();
-    onDone();
-  };
-
-  return (
-    <textarea
-      ref={ref}
-      className="text-editor"
-      style={{
-        left: pos.x,
-        top: pos.y,
-        width: base.width * scale + 8,
-        fontSize: base.fontSize * scale,
-        color: base.color,
-      }}
-      value={text}
-      rows={Math.max(1, text.split('\n').length)}
-      placeholder="Escreva aqui"
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') commit();
-      }}
-    />
-  );
+/** Ajusta um canvas ao tamanho da página; devolve o contexto já na escala da tela. */
+function prepareCanvas(canvas: HTMLCanvasElement, size: PageSize, scale: number, clear: boolean) {
+  const k = capScale(size, scale * (window.devicePixelRatio || 1), MAX_INK_PIXELS) / scale;
+  const w = Math.floor(size.width * scale * k);
+  const h = Math.floor(size.height * scale * k);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const c2d = canvas.getContext('2d');
+  if (!c2d) return null;
+  c2d.setTransform(1, 0, 0, 1, 0, 0);
+  if (clear) c2d.clearRect(0, 0, w, h);
+  c2d.setTransform(k, 0, 0, k, 0, 0);
+  return c2d;
 }
 
 export const PdfPage = memo(PdfPageImpl);

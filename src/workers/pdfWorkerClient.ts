@@ -1,12 +1,12 @@
 import type { Annotation } from '../annotations/model';
-import type { ExtractedAnnotation, WriteMode } from '../annotations/pdfAnnotations';
+import type { DeleteRef, ExtractedAnnotation } from '../annotations/pdfAnnotations';
 
 export type WorkerRequest =
   | { id: number; type: 'extract'; bytes: Uint8Array }
-  | { id: number; type: 'write'; bytes: Uint8Array; annotations: Annotation[]; mode: WriteMode };
+  | { id: number; type: 'apply'; bytes: Uint8Array; upserts: Annotation[]; deletes: DeleteRef[] };
 
 export type WorkerResponse =
-  | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array }
+  | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array; pageCount?: number }
   | { id: number; ok: false; error: string; errorName: string };
 
 let worker: Worker | null = null;
@@ -47,8 +47,9 @@ export async function extractInWorker(bytes: Uint8Array): Promise<ExtractedAnnot
   return res.extracted ?? [];
 }
 
-export async function writeInWorker(bytes: Uint8Array, annotations: Annotation[], mode: WriteMode): Promise<Uint8Array> {
-  const res = await call({ type: 'write', bytes: bytes.slice(), annotations, mode });
+/** Aplica as mudanças num PDF fora da tela principal. */
+export async function applyInWorker(bytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]) {
+  const res = await call({ type: 'apply', bytes: bytes.slice(), upserts, deletes });
   if (!res.ok) fail(res);
-  return res.bytes!;
+  return { bytes: res.bytes!, pageCount: res.pageCount! };
 }

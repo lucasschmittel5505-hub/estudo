@@ -41,6 +41,7 @@ export function sampleOfEveryKind(page = 0): Annotation[] {
     { id: nextId(), page, kind: 'shape', shape: 'arrow', tool: 'pen', color: '#000000', width: 2, fill: false, points: [{ x: 50, y: 300 }, { x: 200, y: 320 }], createdAt: 1 },
     { id: nextId(), page, kind: 'text', x: 60, y: 500, width: 200, fontSize: 12, color: '#000000', lines: ['Insuficiência cardíaca', 'ação → reação'], createdAt: 1 },
     { id: nextId(), page, kind: 'tape', color: '#7aa2f7', width: 14, points: [{ x: 300, y: 400 }, { x: 420, y: 400 }], createdAt: 1 },
+    { id: nextId(), page, kind: 'highlight', color: '#ffe14d', rects: [[60, 600, 260, 614], [60, 584, 180, 598]], createdAt: 1 },
   ];
 }
 

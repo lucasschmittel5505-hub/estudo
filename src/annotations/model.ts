@@ -15,6 +15,11 @@ type Base = {
   /** Cor no formato #rrggbb. */
   color: string;
   createdAt: number;
+  /**
+   * Anotação feita em outro programa (PDF Expert, Preview...), importada para poder
+   * ser apagada no app: guarda a assinatura do objeto original (tipo e posição).
+   */
+  foreign?: string;
 };
 
 export type InkAnnotation = Base & {
@@ -55,9 +60,15 @@ export type TapeAnnotation = Base & {
   width: number;
 };
 
-export type Annotation = InkAnnotation | ShapeAnnotation | TextAnnotation | TapeAnnotation;
-
 export type Bounds = [minX: number, minY: number, maxX: number, maxY: number];
+
+/** Grifo de texto (como o do PDF Expert): retângulos sobre as letras, um por linha. */
+export type HighlightAnnotation = Base & {
+  kind: 'highlight';
+  rects: Bounds[];
+};
+
+export type Annotation = InkAnnotation | ShapeAnnotation | TextAnnotation | TapeAnnotation | HighlightAnnotation;
 
 export const TEXT_LINE_HEIGHT = 1.25;
 
@@ -96,6 +107,8 @@ export function annotationBounds(a: Annotation): Bounds {
       return boundsOfPoints(a.points, a.width + (a.shape === 'arrow' ? a.width * 4 : 0));
     case 'ink':
       return boundsOfPoints(a.points, a.width * (a.tool === 'highlighter' ? 0.6 : 1.2));
+    case 'highlight':
+      return boundsOfPoints(a.rects.flatMap((r) => [{ x: r[0], y: r[1] }, { x: r[2], y: r[3] }]));
   }
 }
 
@@ -108,6 +121,15 @@ export function mapAnnotation(a: Annotation, f: (p: Pt) => Pt, widthScale = 1): 
       return { ...a, width: a.width * widthScale, points: a.points.map(f) };
     case 'tape':
       return { ...a, width: a.width * widthScale, points: [f(a.points[0]), f(a.points[1])] };
+    case 'highlight':
+      return {
+        ...a,
+        rects: a.rects.map((r) => {
+          const p = f({ x: r[0], y: r[1] });
+          const q = f({ x: r[2], y: r[3] });
+          return [Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y)] as Bounds;
+        }),
+      };
     case 'text': {
       const tl = f({ x: a.x, y: a.y });
       const br = f({ x: a.x + a.width, y: a.y });

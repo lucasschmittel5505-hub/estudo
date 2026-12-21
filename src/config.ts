@@ -13,6 +13,12 @@ export const APP_ANNOTATION_PREFIX = 'estudo:';
 /** Intervalo do salvamento automático no iPad, em milissegundos. */
 export const AUTOSAVE_MS = 3000;
 
+/**
+ * Envio automático ao Drive: quanto tempo depois de parar de anotar. O PDF inteiro
+ * sobe a cada envio, então não dá para ser a cada traço (pesaria na internet).
+ */
+export const UPLOAD_IDLE_MS = 8000;
+
 /** Quantos PDFs abertos recentemente ficam guardados no iPad para reabrir rápido. */
 export const RECENT_CACHE_LIMIT = 5;
 

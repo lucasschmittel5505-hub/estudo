@@ -38,9 +38,27 @@ export const TOOL_STYLE = {
 } as const;
 
 export const TAPE_ALPHA = 1;
+/** Grifo de texto: cor cheia com "multiplicar" (a letra continua preta por baixo). */
+export const HIGHLIGHT_ALPHA = 0.85;
+
+/** Contornos já calculados (redesenhar no zoom não recalcula o traço). */
+const outlineCache = new WeakMap<InkAnnotation, Pt[]>();
+
+/** Diâmetro do traço na pressão p (mesma conta do contorno final, para o traço ao vivo bater). */
+export function penDiameter(width: number, pressure: number) {
+  return width * 1.6 * (1 - 1.1 * (0.5 - pressure));
+}
 
 /** Contorno de um traço de caneta/lápis com espessura que varia com a pressão. */
 export function inkOutline(a: InkAnnotation): Pt[] {
+  const hit = outlineCache.get(a);
+  if (hit) return hit;
+  const out = computeOutline(a);
+  outlineCache.set(a, out);
+  return out;
+}
+
+function computeOutline(a: InkAnnotation): Pt[] {
   const pencil = a.tool === 'pencil';
   const outline = getStroke(
     a.points.map((p) => [p.x, p.y, p.pressure]),
@@ -150,6 +168,23 @@ export function renderOps(a: Annotation): RenderOp[] {
             x: a.x,
             y: a.y - a.fontSize * (0.95 + i * TEXT_LINE_HEIGHT),
           })),
+        },
+      ];
+    case 'highlight':
+      return [
+        {
+          type: 'fill',
+          paths: a.rects.map((r) => [
+            { x: r[0], y: r[1] },
+            { x: r[2], y: r[1] },
+            { x: r[2], y: r[3] },
+            { x: r[0], y: r[3] },
+          ]),
+          closed: true,
+          smooth: false,
+          color: a.color,
+          opacity: HIGHLIGHT_ALPHA,
+          multiply: true,
         },
       ];
     case 'tape':
