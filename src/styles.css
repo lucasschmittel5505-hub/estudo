@@ -597,6 +597,9 @@ input {
 
 .reader-content {
   position: relative;
+}
+
+.reader-content.pinching .page {
   will-change: transform;
 }
 
@@ -607,7 +610,8 @@ input {
 }
 
 .page-image,
-.page-ink {
+.page-ink,
+.page-live {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -615,10 +619,14 @@ input {
 }
 
 .page-ink {
+  pointer-events: none;
+}
+
+.page-live {
   touch-action: pan-x pan-y;
 }
 
-.page-ink.finger-draw {
+.page-live.finger-draw {
   touch-action: none;
 }
 

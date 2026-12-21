@@ -61,6 +61,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
   const contentRef = useRef<HTMLDivElement>(null);
   const target = useRef<SaveTarget | null>(null);
   const pendingScroll = useRef<{ left: number; top: number } | null>(null);
+  const afterZoom = useRef<(() => void) | null>(null);
   const restored = useRef(false);
 
   // Abrir o PDF.
@@ -159,6 +160,10 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       restoreTo.current = null;
       el.scrollTop = (layout.tops[view.page] + view.offsetInPage * loaded.sizes[view.page].height) * layout.scale;
     }
+    if (afterZoom.current) {
+      afterZoom.current();
+      afterZoom.current = null;
+    }
     const ps = pendingScroll.current;
     if (ps) {
       pendingScroll.current = null;
@@ -189,10 +194,30 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el || !content || !layout) return;
-    let pinch: null | { d0: number; fx: number; fy: number; cx: number; cy: number; k: number; tx: number; ty: number } =
-      null;
+    type Pinch = {
+      d0: number;
+      fx: number;
+      fy: number;
+      cx: number;
+      cy: number;
+      k: number;
+      tx: number;
+      ty: number;
+      pages: HTMLElement[];
+      frame: number;
+    };
+    let pinch: Pinch | null = null;
     const isStylus = (t: Touch) => (t as Touch & { touchType?: string }).touchType === 'stylus';
     const mid = (a: Touch, b: Touch) => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+
+    // Durante a pinça, estica só as páginas que estão na tela (camadas pequenas),
+    // em vez do documento inteiro, e aplica uma vez por quadro da tela.
+    const paint = () => {
+      if (!pinch) return;
+      pinch.frame = 0;
+      const t = `translate(${pinch.tx}px, ${pinch.ty}px) scale(${pinch.k})`;
+      for (const pg of pinch.pages) pg.style.transform = t;
+    };
 
     const onStart = (e: TouchEvent) => {
       const touches = Array.from(e.touches);
@@ -210,18 +235,23 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
         const m = mid(touches[0], touches[1]);
         const fx = m.x - rect.left;
         const fy = m.y - rect.top;
-        const ml = content.offsetLeft;
+        const cx = el.scrollLeft + fx - content.offsetLeft;
+        const cy = el.scrollTop + fy;
+        const pages = Array.from(content.querySelectorAll<HTMLElement>('.page'));
+        for (const pg of pages) pg.style.transformOrigin = `${cx - pg.offsetLeft}px ${cy - pg.offsetTop}px`;
+        content.classList.add('pinching');
         pinch = {
           d0: Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY),
           fx,
           fy,
-          cx: el.scrollLeft + fx - ml,
-          cy: el.scrollTop + fy,
+          cx,
+          cy,
           k: 1,
           tx: 0,
           ty: 0,
+          pages,
+          frame: 0,
         };
-        content.style.transformOrigin = `${pinch.cx}px ${pinch.cy}px`;
         setPinching(true);
       }
     };
@@ -239,13 +269,21 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       pinch.k = clamp(zoom * (d / pinch.d0), MIN_ZOOM, MAX_ZOOM) / zoom;
       pinch.tx = m.x - rect.left - pinch.fx;
       pinch.ty = m.y - rect.top - pinch.fy;
-      content.style.transform = `translate(${pinch.tx}px, ${pinch.ty}px) scale(${pinch.k})`;
+      if (!pinch.frame) pinch.frame = requestAnimationFrame(paint);
     };
     const onEnd = (e: TouchEvent) => {
       if (!pinch || e.touches.length >= 2) return;
       const p = pinch;
       pinch = null;
-      content.style.transform = '';
+      if (p.frame) cancelAnimationFrame(p.frame);
+      // As páginas continuam esticadas até o novo zoom estar desenhado (sem piscar).
+      afterZoom.current = () => {
+        for (const pg of p.pages) {
+          pg.style.transform = '';
+          pg.style.transformOrigin = '';
+        }
+        content.classList.remove('pinching');
+      };
       const newZoom = zoom * p.k;
       const newContentW = layout.contentW * p.k;
       const ml = Math.max(0, (el.clientWidth - newContentW) / 2);
@@ -255,7 +293,11 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       };
       setPinching(false);
       if (Math.abs(p.k - 1) > 0.001) setZoom(newZoom);
-      else pendingScroll.current = null;
+      else {
+        pendingScroll.current = null;
+        afterZoom.current?.();
+        afterZoom.current = null;
+      }
     };
     el.addEventListener('touchstart', onStart, { passive: false });
     el.addEventListener('touchmove', onMove, { passive: false });

@@ -8,6 +8,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFPageProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 import type { InkPoint, Stroke } from '../annotations/model';
+import { Streamliner } from '../annotations/smoothing';
 import type { InkStore } from './inkStore';
 import type { PageSize, PDFDocumentProxy } from './pdfjs';
 
@@ -69,6 +70,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
   const cssH = size.height * scale;
   const holderRef = useRef<HTMLDivElement>(null);
   const inkRef = useRef<HTMLCanvasElement>(null);
+  const liveRef = useRef<HTMLCanvasElement>(null);
   const [page, setPage] = useState<PDFPageProxy | null>(null);
   const hasImage = useRef(false);
 
@@ -125,7 +127,9 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
   useEffect(() => {
     const holder = holderRef.current;
     const inkCanvas = inkRef.current;
+    const liveCanvas = liveRef.current;
     return () => {
+      if (liveCanvas) releaseCanvas(liveCanvas);
       holder?.querySelectorAll('canvas.page-image').forEach((c) => releaseCanvas(c as HTMLCanvasElement));
       if (inkCanvas) releaseCanvas(inkCanvas);
     };
@@ -162,18 +166,53 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
     return ink.subscribePage(index, redraw);
   }, [page, ink, index, scale, size, cssW, cssH, suspended]);
 
-  // Entrada da caneta.
-  const active = useRef<{ id: number; css: { x: number; y: number }[]; points: InkPoint[] } | null>(null);
+  // Entrada da caneta. O traço em andamento é desenhado numa camada própria ("viva"),
+  // redesenhada inteira a cada quadro da tela: sem emendas e sem acumular trabalho.
+  const active = useRef<{
+    id: number;
+    css: { x: number; y: number }[];
+    points: InkPoint[];
+    smoother: Streamliner;
+    frame: number;
+  } | null>(null);
 
   const canDraw = (e: React.PointerEvent) => e.pointerType === 'pen' || (fingerDraw && e.pointerType === 'touch');
 
   const toLocal = (e: PointerEvent | React.PointerEvent) => {
-    const rect = inkRef.current!.getBoundingClientRect();
+    const rect = liveRef.current!.getBoundingClientRect();
     // Durante a pinça o elemento pode estar esticado; corrige pela proporção real.
     return {
       x: ((e.clientX - rect.left) * cssW) / rect.width,
       y: ((e.clientY - rect.top) * cssH) / rect.height,
+      pressure: e.pressure || 0.5,
     };
+  };
+
+  const paintLive = () => {
+    const cur = active.current;
+    const canvas = liveRef.current;
+    if (!cur || !canvas) return;
+    cur.frame = 0;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const k = canvas.width / cssW;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    drawStroke(ctx, cur.css, pen.width * scale, pen.color);
+  };
+
+  const schedulePaint = () => {
+    const cur = active.current;
+    if (cur && !cur.frame) cur.frame = requestAnimationFrame(paintLive);
+  };
+
+  const addPoint = (p: { x: number; y: number; pressure: number }) => {
+    const cur = active.current!;
+    const vp = page!.getViewport({ scale });
+    cur.css.push({ x: p.x, y: p.y });
+    const [x, y] = vp.convertToPdfPoint(p.x, p.y) as [number, number];
+    cur.points.push({ x, y, pressure: p.pressure });
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -184,10 +223,17 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
     } catch {
       /* ponteiro já encerrado */
     }
-    const p = toLocal(e);
-    const vp = page.getViewport({ scale });
-    const [x, y] = vp.convertToPdfPoint(p.x, p.y) as [number, number];
-    active.current = { id: e.pointerId, css: [p], points: [{ x, y, pressure: e.pressure || 0.5 }] };
+    // A camada viva usa a mesma resolução da camada de tinta.
+    const live = liveRef.current!;
+    const inkCanvas = inkRef.current!;
+    if (live.width !== inkCanvas.width || live.height !== inkCanvas.height) {
+      live.width = inkCanvas.width;
+      live.height = inkCanvas.height;
+    }
+    const smoother = new Streamliner(0.35, 0.6);
+    active.current = { id: e.pointerId, css: [], points: [], smoother, frame: 0 };
+    addPoint(smoother.push(toLocal(e))!);
+    schedulePaint();
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -195,30 +241,22 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
     if (!cur || cur.id !== e.pointerId || !page) return;
     e.preventDefault();
     const native = e.nativeEvent;
-    const events = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [native];
-    const vp = page.getViewport({ scale });
-    const ctx = inkRef.current!.getContext('2d')!;
-    for (const ev of events.length ? events : [native]) {
-      const p = toLocal(ev);
-      const last = cur.css[cur.css.length - 1];
-      if (Math.hypot(p.x - last.x, p.y - last.y) < 0.6) continue;
-      cur.css.push(p);
-      const [x, y] = vp.convertToPdfPoint(p.x, p.y) as [number, number];
-      cur.points.push({ x, y, pressure: ev.pressure || 0.5 });
+    const coalesced = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [];
+    for (const ev of coalesced.length ? coalesced : [native]) {
+      const p = cur.smoother.push(toLocal(ev));
+      if (p) addPoint(p);
     }
-    // Desenho imediato só do trecho novo, para a menor latência possível.
-    const n = cur.css.length;
-    if (n >= 2) {
-      const seg = cur.css.slice(Math.max(0, n - 3));
-      drawStroke(ctx, seg, pen.width * scale, pen.color);
-    }
+    schedulePaint();
   };
 
   const finish = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const cur = active.current;
     if (!cur || cur.id !== e.pointerId) return;
+    const tail = cur.smoother.end();
+    if (tail) addPoint(tail);
+    if (cur.frame) cancelAnimationFrame(cur.frame);
     active.current = null;
-    const stroke: Stroke = {
+    ink.add({
       id: crypto.randomUUID(),
       page: index,
       tool: 'pen',
@@ -226,8 +264,10 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
       width: pen.width,
       points: cur.points,
       createdAt: Date.now(),
-    };
-    ink.add(stroke);
+    } satisfies Stroke);
+    // O traço já foi desenhado na camada de tinta; limpa a camada viva.
+    const live = liveRef.current;
+    live?.getContext('2d')?.clearRect(0, 0, live.width, live.height);
   };
 
   return (
@@ -236,10 +276,12 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, pen, fingerDraw,
       className="page"
       style={{ top, left, width: cssW, height: cssH }}
       aria-label={`Página ${index + 1}`}
+      data-page={index}
     >
+      <canvas ref={inkRef} className="page-ink" />
       <canvas
-        ref={inkRef}
-        className={fingerDraw ? 'page-ink finger-draw' : 'page-ink'}
+        ref={liveRef}
+        className={fingerDraw ? 'page-live finger-draw' : 'page-live'}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={finish}
