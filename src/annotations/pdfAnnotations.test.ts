@@ -101,6 +101,16 @@ describe('gravar e ler anotações no PDF', () => {
     expect((await extractAnnotations(twice)).map((b) => b.annotation.id)).toHaveLength(2);
   });
 
+  it('o traço da caneta vai para o PDF como linhas curvas, sem contorno preenchido', async () => {
+    const out = await write(await makePdf(1), [makeInk(0)]);
+    const [d] = await annotsOf(out);
+    const ap = (d.lookup(PDFName.of('AP')) as PDFDict).lookup(PDFName.of('N')) as unknown as { getContentsString: () => string };
+    const content = ap.getContentsString();
+    expect(content).toMatch(/ c\b/);
+    expect(content).toMatch(/\bS\b/);
+    expect(content).not.toMatch(/\bf\b/);
+  });
+
   it('regravar várias vezes não faz o arquivo crescer sem parar', async () => {
     let bytes = await makePdf(1);
     const set = sampleOfEveryKind(0);

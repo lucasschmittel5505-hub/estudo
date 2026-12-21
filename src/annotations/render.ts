@@ -2,8 +2,6 @@
  * Desenho das anotações como uma lista de operações simples (preencher, traçar,
  * escrever). A mesma lista alimenta a tela (canvas) e o PDF, para as duas ficarem iguais.
  */
-import { getStroke } from 'perfect-freehand';
-
 import type { Annotation, InkAnnotation, Pt, ShapeAnnotation } from './model';
 import { TEXT_LINE_HEIGHT } from './model';
 
@@ -29,7 +27,20 @@ export type TextOp = {
   color: string;
 };
 
-export type RenderOp = PathOp | TextOp;
+/**
+ * Traço de caneta: trechos curvos (quadráticos), cada grupo com uma espessura.
+ * É exatamente o que a tela desenha enquanto a caneta anda, então o traço não
+ * muda de cara ao levantar a caneta, nem na tela nem no PDF.
+ */
+export type PenOp = {
+  type: 'pen';
+  groups: PenGroup[];
+  color: string;
+  opacity: number;
+};
+export type PenGroup = { width: number; start: Pt; segs: [ctrl: Pt, end: Pt][] };
+
+export type RenderOp = PathOp | TextOp | PenOp;
 
 export const TOOL_STYLE = {
   pen: { opacity: 1 },
@@ -41,40 +52,82 @@ export const TAPE_ALPHA = 1;
 /** Grifo de texto: cor cheia com "multiplicar" (a letra continua preta por baixo). */
 export const HIGHLIGHT_ALPHA = 0.85;
 
-/** Contornos já calculados (redesenhar no zoom não recalcula o traço). */
-const outlineCache = new WeakMap<InkAnnotation, Pt[]>();
+/**
+ * Versão do desenho dos traços. Traços gravados com uma versão anterior são
+ * regravados no PDF no próximo envio (a aparência deles melhora nos outros apps).
+ */
+export const RENDER_VERSION = 2;
 
-/** Diâmetro do traço na pressão p (mesma conta do contorno final, para o traço ao vivo bater). */
+/** Pressão alisada (só depende dos pontos anteriores: o traço ao vivo e o final batem). */
+const PRESSURE_EASE = 0.3;
+
+/** Diâmetro do traço na pressão p, arredondado em degraus (para agrupar trechos iguais). */
 export function penDiameter(width: number, pressure: number) {
-  return width * 1.6 * (1 - 1.1 * (0.5 - pressure));
+  const d = width * (0.7 + 0.8 * Math.min(1, Math.max(0, pressure)));
+  const step = Math.max(0.04, width * 0.05);
+  return Math.max(step, Math.round(d / step) * step);
 }
 
-/** Contorno de um traço de caneta/lápis com espessura que varia com a pressão. */
-export function inkOutline(a: InkAnnotation): Pt[] {
-  const hit = outlineCache.get(a);
+export type PenSegment = { start: Pt; ctrl: Pt; end: Pt; width: number };
+
+/**
+ * Trecho i do traço (i >= 1): do meio do trecho anterior ao meio do atual, curvando
+ * no ponto i-1. O primeiro começa no primeiro ponto. ease guarda a pressão alisada.
+ */
+export function penSegment(pts: InkPointLike[], i: number, width: number, ease: number): PenSegment {
+  const a = pts[i - 1];
+  const b = pts[i];
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const start = i === 1 ? a : { x: (pts[i - 2].x + a.x) / 2, y: (pts[i - 2].y + a.y) / 2 };
+  return { start, ctrl: a, end: mid, width: penDiameter(width, ease) };
+}
+
+/** Ponta final: do meio do último trecho até o último ponto. */
+export function penTail(pts: InkPointLike[], width: number, ease: number): PenSegment | null {
+  const n = pts.length;
+  if (n < 2) return null;
+  const a = pts[n - 2];
+  const b = pts[n - 1];
+  const start = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return { start, ctrl: b, end: b, width: penDiameter(width, ease) };
+}
+
+export const easePressure = (prev: number, next: number) => prev + (next - prev) * PRESSURE_EASE;
+
+type InkPointLike = Pt & { pressure: number };
+
+const penCache = new WeakMap<InkAnnotation, PenGroup[]>();
+
+/** Grupos do traço inteiro (trechos seguidos com a mesma espessura viram um caminho só). */
+export function penGroups(a: InkAnnotation): PenGroup[] {
+  const hit = penCache.get(a);
   if (hit) return hit;
-  const out = computeOutline(a);
-  outlineCache.set(a, out);
-  return out;
+  const pts = a.points;
+  const groups: PenGroup[] = [];
+  if (pts.length === 0) return groups;
+  let ease = pts[0].pressure;
+  if (pts.length === 1) {
+    const p = pts[0];
+    groups.push({ width: penDiameter(a.width, ease), start: p, segs: [[p, { x: p.x + 0.01, y: p.y }]] });
+  }
+  const push = (s: PenSegment) => {
+    const last = groups[groups.length - 1];
+    const joined = last && Math.abs(last.width - s.width) < 1e-6 && near(lastEnd(last), s.start);
+    if (joined) last.segs.push([s.ctrl, s.end]);
+    else groups.push({ width: s.width, start: s.start, segs: [[s.ctrl, s.end]] });
+  };
+  for (let i = 1; i < pts.length; i++) {
+    ease = easePressure(ease, pts[i].pressure);
+    push(penSegment(pts, i, a.width, ease));
+  }
+  const tail = penTail(pts, a.width, ease);
+  if (tail) push(tail);
+  penCache.set(a, groups);
+  return groups;
 }
 
-function computeOutline(a: InkAnnotation): Pt[] {
-  const pencil = a.tool === 'pencil';
-  const outline = getStroke(
-    a.points.map((p) => [p.x, p.y, p.pressure]),
-    {
-      size: a.width * (pencil ? 1.25 : 1.6),
-      thinning: pencil ? 0.25 : 0.55,
-      smoothing: 0.5,
-      streamline: 0,
-      simulatePressure: false,
-      last: true,
-      start: { cap: true },
-      end: { cap: true },
-    },
-  );
-  return outline.map(([x, y]) => ({ x, y }));
-}
+const lastEnd = (g: PenGroup) => g.segs[g.segs.length - 1][1];
+const near = (p: Pt, q: Pt) => Math.abs(p.x - q.x) < 1e-6 && Math.abs(p.y - q.y) < 1e-6;
 
 export function ellipsePoints(a: Pt, b: Pt, segments = 48): Pt[] {
   const cx = (a.x + b.x) / 2;
@@ -126,16 +179,7 @@ export function renderOps(a: Annotation): RenderOp[] {
           },
         ];
       }
-      return [
-        {
-          type: 'fill',
-          paths: [inkOutline(a)],
-          closed: true,
-          smooth: true,
-          color: a.color,
-          opacity: TOOL_STYLE[a.tool].opacity,
-        },
-      ];
+      return [{ type: 'pen', groups: penGroups(a), color: a.color, opacity: TOOL_STYLE[a.tool].opacity }];
     }
     case 'shape': {
       const { paths, closed } = shapePaths(a);

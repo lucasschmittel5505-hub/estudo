@@ -28,6 +28,7 @@ export function makeInk(page = 0, overrides: Partial<InkAnnotation> = {}): InkAn
       { x: 150, y: 705, pressure: 0.5 },
     ],
     createdAt: Date.UTC(2026, 0, 1),
+    rv: 2,
     ...overrides,
   };
 }

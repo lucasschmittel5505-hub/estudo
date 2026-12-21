@@ -5,3 +5,4 @@ public/icons
 *.local
 .DS_Store
 .claude/settings.local.json
+public/__tmp/

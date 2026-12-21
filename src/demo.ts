@@ -32,6 +32,13 @@ export async function createDemoServices(): Promise<Services> {
   drive.addFolder('demo', 'Exemplo');
   drive.addPdf('demo-pdf', 'Cardiologia - exemplo.pdf', 'demo', await samplePdf());
   drive.addPdf('demo-pdf-2', 'Pneumologia - exemplo.pdf', 'demo', await samplePdf());
+  // Só no computador de desenvolvimento: um PDF real posto em public/__tmp (fora do git).
+  if (import.meta.env.DEV) {
+    const res = await fetch(`${import.meta.env.BASE_URL}__tmp/h.pdf`).catch(() => null);
+    if (res?.ok && res.headers.get('content-type')?.includes('pdf')) {
+      drive.addPdf('demo-real', 'Apostila real (teste).pdf', 'demo', new Uint8Array(await res.arrayBuffer()));
+    }
+  }
   const store = await LocalStore.open('estudo-demo');
   await store.setRoots([{ id: 'demo', name: 'Exemplo' }]);
   const repo = new LibraryRepository(drive, store);

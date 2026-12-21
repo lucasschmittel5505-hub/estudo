@@ -55,6 +55,19 @@ describe('desfazer e refazer', () => {
     expect(store.changes()).toEqual({ upserts: [], deletes: [] });
   });
 
+  it('traços com desenho antigo vão junto no próximo envio, e só se houver envio', () => {
+    const store = new DocumentStore([], false);
+    const old = makeInk(0, { rv: undefined });
+    store.loadFromFile([old]);
+    expect(store.changes()).toEqual({ upserts: [], deletes: [] });
+    const fresh = makeInk(0);
+    store.add(fresh);
+    const ch = store.changes();
+    expect(ch.upserts.map((a) => [a.id, a.rv])).toEqual([[fresh.id, 2], [old.id, 2]]);
+    store.markSynced(ch);
+    expect(store.changes()).toEqual({ upserts: [], deletes: [] });
+  });
+
   it('mudanças guardadas no aparelho voltam por cima do arquivo', () => {
     const store = new DocumentStore([], false);
     const a = makeInk(0);

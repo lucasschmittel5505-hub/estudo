@@ -11,7 +11,7 @@ import type { Bounds, Pt } from '../annotations/model';
 type Item = { str: string; transform: number[]; width: number; height: number; fontName?: string };
 type Style = { fontFamily?: string; ascent?: number; descent?: number; vertical?: boolean };
 
-export type Glyph = { x0: number; x1: number; y0: number; y1: number; line: number };
+export type Glyph = { x0: number; x1: number; y0: number; y1: number; line: number; space: boolean };
 export type PageText = { glyphs: Glyph[]; lines: { y0: number; y1: number; first: number; last: number }[] };
 
 let measureCtx: CanvasRenderingContext2D | null = null;
@@ -59,7 +59,7 @@ export function buildPageText(items: unknown[], styles: Record<string, Style> = 
     for (const ch of chars) {
       acc += ch;
       const next = e + m.measureText(acc).width * k;
-      glyphs.push({ x0: x, x1: Math.max(next, x + 0.01), y0, y1, line: lines.length - 1 });
+      glyphs.push({ x0: x, x1: Math.max(next, x + 0.01), y0, y1, line: lines.length - 1, space: /\s/.test(ch) });
       x = next;
     }
     line.last = glyphs.length - 1;
@@ -98,13 +98,22 @@ export function glyphAt(text: PageText, p: Pt, tolerance: number): number | null
   return l.last + 1;
 }
 
-/** Retângulos do grifo entre duas posições (uma por linha), como uma seleção de texto. */
-export function rangeRects(text: PageText, from: number, to: number): Bounds[] {
-  let a = Math.min(from, to);
-  let b = Math.max(from, to) - 1;
+/**
+ * Retângulos do grifo entre duas posições (um por linha), como uma seleção de texto.
+ * byWord: as pontas encaixam no começo e no fim das palavras (como o PDF Expert no iPad).
+ */
+export function rangeRects(text: PageText, from: number, to: number, byWord = true): Bounds[] {
+  const G = text.glyphs;
+  let a = Math.max(0, Math.min(from, to));
+  let b = Math.min(G.length - 1, Math.max(from, to) - 1);
+  if (byWord && G.length) {
+    if (b < a) b = a; // um toque dentro de uma palavra grifa a palavra
+    while (a < b && G[a].space) a++;
+    while (b > a && G[b].space) b--;
+    while (a > 0 && !G[a - 1].space && G[a - 1].line === G[a].line && !G[a].space) a--;
+    while (b < G.length - 1 && !G[b + 1].space && G[b + 1].line === G[b].line && !G[b].space) b++;
+  }
   if (b < a) return [];
-  a = Math.max(0, a);
-  b = Math.min(text.glyphs.length - 1, b);
   const out: Bounds[] = [];
   let cur: Bounds | null = null;
   let curLine = -1;

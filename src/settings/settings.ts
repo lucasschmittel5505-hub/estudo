@@ -21,6 +21,8 @@ export type Settings = {
   twoFingerUndo: boolean;
   threeFingerRedo: boolean;
   fingerDraws: boolean;
+  /** Mostra quadros por segundo no editor (diagnóstico). */
+  showStats: boolean;
   tool: ToolId;
   presets: Record<'pen' | 'highlighter', Preset>;
   eraser: { mode: 'stroke' | 'area'; size: number; highlighterOnly: boolean };
@@ -42,6 +44,7 @@ const DEFAULTS: Settings = {
   twoFingerUndo: true,
   threeFingerRedo: true,
   fingerDraws: false,
+  showStats: false,
   tool: 'pen',
   presets: {
     pen: { colors: ['#000000', '#1b5fd6', '#e0291f'], widths: [0.8, 1.3, 2.2], color: '#000000', width: 1.3 },

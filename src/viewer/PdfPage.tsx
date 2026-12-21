@@ -15,7 +15,7 @@ import { AnnotationMode, type PageViewport, type PDFPageProxy, type RenderTask }
 import type { DocumentStore } from '../annotations/documentStore';
 import { eraseInkArea, hitByScribble, hitTest, isScribble } from '../annotations/geometry';
 import type { Annotation, Bounds, HighlightAnnotation, InkAnnotation, InkPoint, Pt } from '../annotations/model';
-import { HIGHLIGHT_ALPHA, penDiameter } from '../annotations/render';
+import { easePressure, HIGHLIGHT_ALPHA, penDiameter, penSegment, RENDER_VERSION } from '../annotations/render';
 import { Streamliner } from '../annotations/smoothing';
 import type { Preset, Settings, ToolId } from '../settings/settings';
 import { drawAnnotation } from './canvasRender';
@@ -49,6 +49,8 @@ type Props = {
   suspended: boolean;
   /** Muda quando anotações passam a ser escondidas do pdf.js (redesenha a página). */
   hiddenVersion: number;
+  /** Página principal da tela: redesenha primeiro depois do zoom. */
+  priority: boolean;
 };
 
 function capScale(size: PageSize, wanted: number, maxPixels: number) {
@@ -62,6 +64,8 @@ function releaseCanvas(c: HTMLCanvasElement) {
 }
 
 const newId = () => crypto.randomUUID();
+/** Mouse e dedo não têm pressão: usam o meio. */
+const pressureOf = (e: PointerEvent | React.PointerEvent) => (e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5);
 const isHighlight = (a: Annotation) => a.kind === 'highlight' || (a.kind === 'ink' && a.tool === 'highlighter');
 
 /** O que está acontecendo com a caneta agora. */
@@ -74,11 +78,13 @@ type Gesture =
       points: InkPoint[];
       smoother: Streamliner;
       start: number;
+      /** Pressão alisada até o último trecho desenhado. */
+      ease: number;
     }
   | { kind: 'highlight'; id: number; from: Pt; to: Pt; anchor: number | null; rects: Bounds[] }
   | { kind: 'erase'; id: number; at: Pt; batch: ReturnType<DocumentStore['batch']> };
 
-function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, hiddenVersion }: Props) {
+function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, hiddenVersion, priority }: Props) {
   const cssW = size.width * scale;
   const cssH = size.height * scale;
   const holderRef = useRef<HTMLDivElement>(null);
@@ -93,6 +99,16 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
   const frame = useRef(0);
   /** Traço recém-terminado: entra por cima sem redesenhar a página toda. */
   const appendOnly = useRef<Annotation | null>(null);
+  /** Parte suja da camada viva (css): só ela é limpa, não a página inteira. */
+  const dirty = useRef<[number, number, number, number] | null>(null);
+  /** Posição da página na tela, lida uma vez por gesto (não a cada ponto). */
+  const rectRef = useRef<DOMRect | null>(null);
+  /** A página tem fundo próprio (não transparente): o grifo usa "multiplicar". */
+  const [opaque, setOpaque] = useState(false);
+  const priorityRef = useRef(priority);
+  useEffect(() => {
+    priorityRef.current = priority;
+  }, [priority]);
 
   useEffect(() => {
     let alive = true;
@@ -124,59 +140,60 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     return text.current;
   };
 
-  // Com o marca-texto na mão, já prepara as letras da página (o grifo começa na hora).
-  const tool = ctx.tool;
-  useEffect(() => {
-    if (tool !== 'highlighter' || !page || text.current) return;
-    const idle = window.setTimeout(() => {
-      text.current = page.getTextContent().then((c) => {
-        const t = buildPageText(c.items, c.styles as never);
-        textReady.current = t;
-        return t;
-      });
-    }, 120);
-    return () => window.clearTimeout(idle);
-  }, [tool, page]);
-
   // Imagem da página: renderiza num canvas novo e só troca quando estiver pronto (sem piscar).
+  // Na primeira vez, uma versão leve aparece na hora e a nítida entra depois.
+  // O fundo é transparente: o grifo fica por baixo do texto sem efeito de mistura.
   useEffect(() => {
     if (!page || suspended) return;
     let cancelled = false;
     let task: RenderTask | null = null;
-    const canvas = document.createElement('canvas');
-    const timer = window.setTimeout(
-      async () => {
-        const dpr = window.devicePixelRatio || 1;
-        const viewport = page.getViewport({ scale: capScale(size, scale * dpr, MAX_PDF_PIXELS) });
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        canvas.className = 'page-image';
-        task = page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE_STORAGE });
-        try {
-          await task.promise;
-        } catch {
-          releaseCanvas(canvas);
-          return;
-        }
-        if (cancelled || !holderRef.current) {
-          releaseCanvas(canvas);
-          return;
-        }
-        const old = holderRef.current.querySelector('canvas.page-image');
-        holderRef.current.prepend(canvas);
-        if (old instanceof HTMLCanvasElement) {
-          releaseCanvas(old);
-          old.remove();
-        }
+    const draw = async (pixelScale: number) => {
+      const canvas = document.createElement('canvas');
+      const viewport = page.getViewport({ scale: pixelScale });
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      canvas.className = 'page-image';
+      task = page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE_STORAGE, background: 'rgba(0,0,0,0)' });
+      try {
+        await task.promise;
+      } catch {
+        releaseCanvas(canvas);
+        return false;
+      }
+      const holder = holderRef.current;
+      if (cancelled || !holder) {
+        releaseCanvas(canvas);
+        return false;
+      }
+      const old = holder.querySelector('canvas.page-image');
+      holder.insertBefore(canvas, holder.firstChild);
+      if (old instanceof HTMLCanvasElement) {
+        releaseCanvas(old);
+        old.remove();
+      }
+      return canvas;
+    };
+    const run = async () => {
+      const dpr = window.devicePixelRatio || 1;
+      if (!hasImage.current) {
+        const quick = await draw(capScale(size, scale * 0.6, MAX_PDF_PIXELS));
+        if (!quick) return;
         hasImage.current = true;
-      },
-      hasImage.current ? 150 : 0,
-    );
+      }
+      const sharp = await draw(capScale(size, scale * dpr, MAX_PDF_PIXELS));
+      if (!sharp) return;
+      void hasOwnBackground(page).then((v) => !cancelled && setOpaque(v));
+      // Lê o texto da página já (o grifo começa na hora do toque).
+      if (!text.current) window.setTimeout(() => void loadText(), 60);
+    };
+    const delay = !hasImage.current ? 0 : priorityRef.current ? 120 : 380;
+    const timer = window.setTimeout(() => void run(), delay);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       task?.cancel();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, scale, suspended, size, hiddenVersion]);
 
   // Ao sair da tela, libera a memória das imagens.
@@ -225,36 +242,47 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
 
   const liveContext = () => (liveRef.current ? prepareCanvas(liveRef.current, size, scale, false) : null);
 
-  const clearLive = () => {
-    const canvas = liveRef.current;
-    if (!canvas) return;
-    const c2d = canvas.getContext('2d');
-    c2d?.setTransform(1, 0, 0, 1, 0, 0);
-    c2d?.clearRect(0, 0, canvas.width, canvas.height);
+  const markDirty = (x0: number, y0: number, x1: number, y1: number) => {
+    const d = dirty.current;
+    dirty.current = d ? [Math.min(d[0], x0), Math.min(d[1], y0), Math.max(d[2], x1), Math.max(d[3], y1)] : [x0, y0, x1, y1];
   };
 
-  /** Desenha só o trecho novo do traço: do meio do segmento anterior ao meio do atual. */
-  const penSegment = (g: Extract<Gesture, { kind: 'pen' }>, from: number) => {
+  /** Limpa só o que foi desenhado na camada viva desde a última limpeza. */
+  const clearLive = () => {
+    const canvas = liveRef.current;
+    const d = dirty.current;
+    dirty.current = null;
+    if (!canvas || !d || canvas.width === 0) return;
+    const c2d = canvas.getContext('2d');
+    if (!c2d) return;
+    const k = canvas.width / cssW;
+    c2d.setTransform(1, 0, 0, 1, 0, 0);
+    const pad = 3;
+    c2d.clearRect(Math.floor((d[0] - pad) * k), Math.floor((d[1] - pad) * k), Math.ceil((d[2] - d[0] + 2 * pad) * k), Math.ceil((d[3] - d[1] + 2 * pad) * k));
+  };
+
+  /** Desenha só os trechos novos do traço (a mesma conta do traço final e do PDF). */
+  const drawPenSegments = (g: Extract<Gesture, { kind: 'pen' }>, from: number) => {
     const c2d = liveContext();
     const preset = ctx.preset;
     if (!c2d || !preset) return;
-    const pts = g.css;
     c2d.strokeStyle = preset.color;
     c2d.lineCap = 'round';
     c2d.lineJoin = 'round';
-    for (let i = Math.max(1, from); i < pts.length; i++) {
-      const a = pts[i - 1];
-      const b = pts[i];
-      c2d.lineWidth = Math.max(0.5, penDiameter(preset.width, b.pressure) * scale);
+    for (let i = Math.max(1, from); i < g.css.length; i++) {
+      g.ease = easePressure(g.ease, g.css[i].pressure);
+      const seg = penSegment(g.css, i, preset.width, g.ease);
+      const lw = seg.width * scale;
+      c2d.lineWidth = lw;
+      markDirty(
+        Math.min(seg.start.x, seg.ctrl.x, seg.end.x) - lw,
+        Math.min(seg.start.y, seg.ctrl.y, seg.end.y) - lw,
+        Math.max(seg.start.x, seg.ctrl.x, seg.end.x) + lw,
+        Math.max(seg.start.y, seg.ctrl.y, seg.end.y) + lw,
+      );
       c2d.beginPath();
-      if (i === 1) {
-        c2d.moveTo(a.x, a.y);
-        c2d.lineTo((a.x + b.x) / 2, (a.y + b.y) / 2);
-      } else {
-        const p = pts[i - 2];
-        c2d.moveTo((p.x + a.x) / 2, (p.y + a.y) / 2);
-        c2d.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
-      }
+      c2d.moveTo(seg.start.x, seg.start.y);
+      c2d.quadraticCurveTo(seg.ctrl.x, seg.ctrl.y, seg.end.x, seg.end.y);
       c2d.stroke();
     }
   };
@@ -273,7 +301,12 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
       for (const r of g.rects) {
         const p = toCss({ x: r[0], y: r[3] });
         const q = toCss({ x: r[2], y: r[1] });
-        c2d.fillRect(Math.min(p.x, q.x), Math.min(p.y, q.y), Math.abs(q.x - p.x), Math.abs(q.y - p.y));
+        const x = Math.min(p.x, q.x);
+        const y = Math.min(p.y, q.y);
+        const w = Math.abs(q.x - p.x);
+        const h = Math.abs(q.y - p.y);
+        c2d.fillRect(x, y, w, h);
+        markDirty(x, y, x + w, y + h);
       }
       c2d.restore();
     } else if (g.kind === 'erase') {
@@ -283,10 +316,12 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
       c2d.fillStyle = 'rgba(255, 255, 255, 0.5)';
       c2d.lineWidth = 1;
       c2d.beginPath();
-      c2d.arc(q.x, q.y, ctx.settings.eraser.size, 0, Math.PI * 2);
+      const r = ctx.settings.eraser.size;
+      c2d.arc(q.x, q.y, r, 0, Math.PI * 2);
       c2d.fill();
       c2d.stroke();
       c2d.restore();
+      markDirty(q.x - r - 2, q.y - r - 2, q.x + r + 2, q.y + r + 2);
     }
   };
 
@@ -300,7 +335,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     e.pointerType === 'pen' || e.pointerType === 'mouse' || (ctx.fingerDraw && e.pointerType === 'touch');
 
   const local = (e: PointerEvent | React.PointerEvent) => {
-    const rect = liveRef.current!.getBoundingClientRect();
+    const rect = rectRef.current ?? liveRef.current!.getBoundingClientRect();
     // Durante a pinça o elemento pode estar esticado; corrige pela proporção real.
     return { x: ((e.clientX - rect.left) * cssW) / rect.width, y: ((e.clientY - rect.top) * cssH) / rect.height };
   };
@@ -337,6 +372,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!vp || gesture.current || !drawingInput(e)) return;
     e.preventDefault();
+    rectRef.current = e.currentTarget.getBoundingClientRect();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -348,8 +384,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
 
     switch (ctx.tool) {
       case 'pen': {
-        const smoother = new Streamliner(0.18, 0.35);
-        const first = smoother.push({ ...css, pressure: e.pressure || 0.5 })!;
+        const smoother = new Streamliner(0.15, 0.35);
+        const first = smoother.push({ ...css, pressure: pressureOf(e) })!;
         gesture.current = {
           kind: 'pen',
           id,
@@ -357,6 +393,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
           points: [{ ...toPdf(first), pressure: first.pressure }],
           smoother,
           start: performance.now(),
+          ease: first.pressure,
         };
         clearLive();
         // Um ponto já aparece no toque.
@@ -364,14 +401,18 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
         if (c2d && ctx.preset) {
           c2d.fillStyle = ctx.preset.color;
           c2d.beginPath();
-          c2d.arc(first.x, first.y, (penDiameter(ctx.preset.width, first.pressure) * scale) / 2, 0, Math.PI * 2);
+          const r = (penDiameter(ctx.preset.width, first.pressure) * scale) / 2;
+          c2d.arc(first.x, first.y, r, 0, Math.PI * 2);
           c2d.fill();
+          markDirty(first.x - r, first.y - r, first.x + r, first.y + r);
         }
         break;
       }
       case 'highlighter': {
         const g: Gesture = { kind: 'highlight', id, from: p, to: p, anchor: null, rects: [] };
         gesture.current = g;
+        // Enquanto arrasta, a prévia "multiplica" com a página (a letra não some).
+        e.currentTarget.classList.add('marking');
         if (!textReady.current) {
           void loadText()?.then(() => {
             if (gesture.current === g) {
@@ -403,12 +444,12 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
       case 'pen': {
         const from = g.css.length;
         for (const ev of events) {
-          const s = g.smoother.push({ ...local(ev), pressure: ev.pressure || 0.5 });
+          const s = g.smoother.push({ ...local(ev), pressure: pressureOf(ev) });
           if (!s) continue;
           g.css.push(s);
           g.points.push({ ...toPdf(s), pressure: s.pressure });
         }
-        if (g.css.length > from) penSegment(g, from);
+        if (g.css.length > from) drawPenSegments(g, from);
         break;
       }
       case 'highlight':
@@ -436,6 +477,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     const g = gesture.current;
     if (!g || g.id !== e.pointerId) return;
     gesture.current = null;
+    rectRef.current = null;
+    e.currentTarget.classList.remove('marking');
     if (frame.current) cancelAnimationFrame(frame.current);
     frame.current = 0;
 
@@ -466,6 +509,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
         width: preset.width,
         points: g.points,
         createdAt: Date.now(),
+        rv: RENDER_VERSION,
       };
       appendOnly.current = stroke;
       ink.add(stroke);
@@ -476,6 +520,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     clearLive();
     if (g.kind === 'highlight') {
       if (cancelled || !ctx.preset) return;
+      // Um toque parado não grifa (só arrastar).
+      if (Math.hypot(g.to.x - g.from.x, g.to.y - g.from.y) * scale < 4) return;
       updateHighlight(g);
       const rects = g.rects.filter((r) => r[2] - r[0] > 1);
       if (rects.length === 0) return;
@@ -496,7 +542,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
   const cursor = ctx.tool === 'eraser' ? 'cell' : ctx.tool === 'highlighter' ? 'text' : 'crosshair';
 
   return (
-    <div ref={holderRef} className="page" style={{ top, left, width: cssW, height: cssH }}>
+    <div ref={holderRef} className={opaque ? 'page opaque' : 'page'} style={{ top, left, width: cssW, height: cssH }}>
       <canvas ref={markRef} className="page-marks" style={{ width: cssW, height: cssH }} />
       <canvas ref={inkRef} className="page-ink" style={{ width: cssW, height: cssH }} />
       <canvas
@@ -511,6 +557,35 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, suspended, 
     </div>
   );
 }
+
+/**
+ * A página desenha o próprio fundo (cor ou imagem por inteiro)? Aí o grifo não pode
+ * ficar por baixo dela e passa a "multiplicar" por cima. Olha só alguns pontos.
+ */
+async function hasOwnBackground(page: PDFPageProxy): Promise<boolean> {
+  const known = backgroundCache.get(page);
+  if (known !== undefined) return known;
+  const vp = page.getViewport({ scale: 48 / page.getViewport({ scale: 1 }).width });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(vp.width));
+  canvas.height = Math.max(1, Math.floor(vp.height));
+  const c2d = canvas.getContext('2d', { willReadFrequently: true });
+  if (!c2d) return false;
+  try {
+    // canvasContext: desenha aqui mesmo, para poder ler os pontos depois.
+    await page.render({ canvasContext: c2d, canvas, viewport: vp, background: 'rgba(0,0,0,0)', annotationMode: AnnotationMode.DISABLE }).promise;
+  } catch {
+    return false;
+  }
+  const data = c2d.getImageData(0, 0, canvas.width, canvas.height).data;
+  let solid = 0;
+  for (let i = 3; i < data.length; i += 4) if (data[i] > 250) solid++;
+  const result = solid / (data.length / 4) > 0.8;
+  releaseCanvas(canvas);
+  backgroundCache.set(page, result);
+  return result;
+}
+const backgroundCache = new WeakMap<PDFPageProxy, boolean>();
 
 /** Ajusta um canvas ao tamanho da página; devolve o contexto já na escala da tela. */
 function prepareCanvas(canvas: HTMLCanvasElement, size: PageSize, scale: number, clear: boolean) {

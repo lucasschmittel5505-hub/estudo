@@ -1265,6 +1265,7 @@ input[type='range'] {
 
 .page {
   position: absolute;
+  z-index: 0;
   background: #fff;
   box-shadow: var(--page-shadow);
 }
@@ -1279,18 +1280,37 @@ input[type='range'] {
   height: 100%;
 }
 
-/* Grifo como no PDF Expert: a cor "multiplica" com a página, a letra continua preta. */
+/*
+ * Grifo por baixo do texto: a página é desenhada com fundo transparente por cima
+ * dele, então a letra continua preta sem nenhum efeito de mistura (leve na rolagem).
+ * Páginas com fundo próprio usam "multiplicar", como o PDF Expert.
+ */
 .page-marks {
-  mix-blend-mode: multiply;
+  z-index: 0;
   pointer-events: none;
 }
 
+.page-image {
+  z-index: 1;
+}
+
+.page.opaque .page-marks {
+  z-index: 1;
+  mix-blend-mode: multiply;
+}
+
 .page-ink {
+  z-index: 2;
   pointer-events: none;
 }
 
 .page-live {
+  z-index: 3;
   touch-action: pan-x pan-y;
+}
+
+.page-live.marking {
+  mix-blend-mode: multiply;
 }
 
 .desk-footer {
@@ -1337,6 +1357,23 @@ input[type='range'] {
 
 .zoom-value {
   min-width: 52px !important;
+}
+
+.perf {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 @media (max-width: 700px) {

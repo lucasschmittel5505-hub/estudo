@@ -6,6 +6,7 @@
  * se algo mudou durante um envio.
  */
 import type { Annotation } from './model';
+import { RENDER_VERSION } from './render';
 
 /** Prefixo dos ids de anotações de outros programas (ver pdfAnnotations.ts). */
 const FOREIGN = 'ext:';
@@ -23,6 +24,8 @@ export class DocumentStore {
   private listeners = new Set<Listener>();
   /** O que está no arquivo do Drive (para saber o que mudou desde então). */
   private baseline = new Map<string, Annotation>();
+  /** Traços do app gravados com um desenho antigo: vão junto no próximo envio. */
+  private stale = new Set<string>();
   revision = 0;
   /** Se as anotações do PDF já foram lidas (antes disso não dá para saber o que mudou). */
   complete: boolean;
@@ -39,6 +42,11 @@ export class DocumentStore {
   loadFromFile(existing: Annotation[], pending?: Changes) {
     const pages = new Set<number>();
     this.baseline = new Map(existing.map((a) => [a.id, a]));
+    this.stale = new Set(
+      existing
+        .filter((a) => a.kind === 'ink' && a.tool !== 'highlighter' && !a.foreign && (a.rv ?? 0) < RENDER_VERSION)
+        .map((a) => a.id),
+    );
     for (const a of existing) {
       if (!this.byId.has(a.id)) {
         this.byId.set(a.id, a);
@@ -67,6 +75,17 @@ export class DocumentStore {
     const deletes = [...this.baseline.values()]
       .filter((a) => !this.byId.has(a.id))
       .map((a) => (a.id.startsWith(FOREIGN) && a.foreign ? { id: a.id, sig: a.foreign } : { id: a.id }));
+    // Se já vai haver envio, aproveita para regravar os traços com desenho antigo.
+    if ((upserts.length || deletes.length) && this.stale.size) {
+      for (const id of this.stale) {
+        const a = this.byId.get(id);
+        if (!a || this.baseline.get(id) !== a) continue;
+        const fresh = { ...a, rv: RENDER_VERSION };
+        this.byId.set(id, fresh);
+        upserts.push(fresh);
+      }
+      this.stale.clear();
+    }
     return { upserts, deletes };
   }
 

@@ -25,7 +25,7 @@ import {
 
 import { APP_ANNOTATION_PREFIX } from '../config';
 import { annotationBounds, hexToRgb, type Annotation, type Bounds, type Pt } from './model';
-import { HIGHLIGHT_ALPHA, renderOps, TOOL_STYLE, type PathOp, type TextOp } from './render';
+import { HIGHLIGHT_ALPHA, renderOps, TOOL_STYLE, type PathOp, type PenOp, type TextOp } from './render';
 
 export type ExtractedAnnotation = {
   annotation: Annotation;
@@ -101,6 +101,32 @@ function pathOpToPdf(op: PathOp, res: Resources): string {
   } else {
     const cap = op.cap === 'butt' ? 0 : op.cap === 'square' ? 2 : 1;
     out.push(`${f(r)} ${f(g)} ${f(b)} RG`, `${f(op.width ?? 1)} w`, `${cap} J`, '1 j', path, 'S');
+  }
+  out.push('Q');
+  return out.join('\n');
+}
+
+function penOpToPdf(op: PenOp, res: Resources): string {
+  const [r, g, b] = hexToRgb(op.color);
+  const out = ['q'];
+  if (op.opacity < 1) {
+    const key = `${op.opacity}|n`;
+    if (!res.gs.has(key)) res.gs.set(key, res.gs.size);
+    out.push(`/GS${res.gs.get(key)} gs`);
+  }
+  out.push(`${f(r)} ${f(g)} ${f(b)} RG`, '1 J', '1 j');
+  for (const grp of op.groups) {
+    const parts = [`${f(grp.width)} w`, `${f(grp.start.x)} ${f(grp.start.y)} m`];
+    let p = grp.start;
+    for (const [c, e] of grp.segs) {
+      // Quadrática vira cúbica (o PDF só tem cúbicas).
+      const c1 = { x: p.x + (2 / 3) * (c.x - p.x), y: p.y + (2 / 3) * (c.y - p.y) };
+      const c2 = { x: e.x + (2 / 3) * (c.x - e.x), y: e.y + (2 / 3) * (c.y - e.y) };
+      parts.push(`${f(c1.x)} ${f(c1.y)} ${f(c2.x)} ${f(c2.y)} ${f(e.x)} ${f(e.y)} c`);
+      p = e;
+    }
+    parts.push('S');
+    out.push(parts.join(' '));
   }
   out.push('Q');
   return out.join('\n');
@@ -219,7 +245,7 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
     const rect = annotationBounds(a);
     const res: Resources = { gs: new Map(), usesFont: false };
     const content = renderOps(a)
-      .map((op) => (op.type === 'text' ? textOpToPdf(op, font!, res) : pathOpToPdf(op, res)))
+      .map((op) => (op.type === 'text' ? textOpToPdf(op, font!, res) : op.type === 'pen' ? penOpToPdf(op, res) : pathOpToPdf(op, res)))
       .join('\n');
 
     const resources: Record<string, unknown> = {};

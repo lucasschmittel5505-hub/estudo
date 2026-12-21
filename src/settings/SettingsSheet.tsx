@@ -31,6 +31,16 @@ export function SettingsSheet({ onClose, onLogout }: { onClose: () => void; onLo
             </p>
           </div>
 
+          <h3 className="set-head">Diagnóstico</h3>
+          <div className="set-group">
+            <Switch
+              label="Mostrar fluidez"
+              note="Mostra no editor quantos quadros por segundo o app desenha e quantos pontos a caneta manda. Útil para medir travadas."
+              value={s.showStats}
+              onChange={(v) => updateSettings({ showStats: v })}
+            />
+          </div>
+
           {onLogout && (
             <>
               <h3 className="set-head">Conta</h3>

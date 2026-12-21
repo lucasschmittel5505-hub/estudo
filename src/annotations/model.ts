@@ -20,6 +20,8 @@ type Base = {
    * ser apagada no app: guarda a assinatura do objeto original (tipo e posição).
    */
   foreign?: string;
+  /** Versão do desenho com que foi gravada no PDF (ver RENDER_VERSION). */
+  rv?: number;
 };
 
 export type InkAnnotation = Base & {

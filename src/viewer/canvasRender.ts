@@ -1,6 +1,6 @@
 /** Desenha anotações num canvas, a partir das mesmas operações usadas no PDF. */
 import type { Annotation, Pt } from '../annotations/model';
-import { renderOps, type PathOp } from '../annotations/render';
+import { renderOps, type PathOp, type PenOp } from '../annotations/render';
 
 export type ToCss = (p: Pt) => Pt;
 
@@ -57,6 +57,27 @@ function drawPathOp(ctx: CanvasRenderingContext2D, op: PathOp, toCss: ToCss, sca
   ctx.restore();
 }
 
+function drawPenOp(ctx: CanvasRenderingContext2D, op: PenOp, toCss: ToCss, scale: number) {
+  ctx.save();
+  ctx.globalAlpha = op.opacity;
+  ctx.strokeStyle = op.color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const g of op.groups) {
+    ctx.lineWidth = g.width * scale;
+    ctx.beginPath();
+    const s = toCss(g.start);
+    ctx.moveTo(s.x, s.y);
+    for (const [c, e] of g.segs) {
+      const cc = toCss(c);
+      const ee = toCss(e);
+      ctx.quadraticCurveTo(cc.x, cc.y, ee.x, ee.y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export type DrawOptions = {
   /** Fitas que estão "abertas" (mostrando o que cobrem). */
   revealedTapes?: Set<string>;
@@ -68,6 +89,10 @@ export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toC
   if (opts.skip?.has(a.id)) return;
   const revealed = a.kind === 'tape' && opts.revealedTapes?.has(a.id);
   for (const op of renderOps(a)) {
+    if (op.type === 'pen') {
+      drawPenOp(ctx, op, toCss, scale);
+      continue;
+    }
     if (op.type === 'text') {
       ctx.save();
       ctx.fillStyle = op.color;

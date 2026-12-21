@@ -18,6 +18,7 @@ import { DocumentStore, type Changes } from '../annotations/documentStore';
 import { updateSettings, useSettings } from '../settings/settings';
 import { extractInWorker } from '../workers/pdfWorkerClient';
 import { PageThumbs } from './PageThumbs';
+import { PerfOverlay } from './PerfOverlay';
 import { PdfPage, type ToolContext } from './PdfPage';
 import { loadPdf, readPageSizes, type PageSize, type PDFDocumentProxy } from './pdfjs';
 import { Toolbar } from './Toolbar';
@@ -658,12 +659,15 @@ export function ReaderScreen({ entry, services, path, onBack, onSettings }: Prop
                       ctx={ctx}
                       suspended={pinching}
                       hiddenVersion={hiddenVersion}
+                      priority={index === currentPage}
                     />
                   );
                 })}
               </div>
             )}
           </div>
+
+          {settings.showStats && <PerfOverlay />}
 
           {loaded && (
             <div className="desk-footer">
