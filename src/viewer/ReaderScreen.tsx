@@ -4,7 +4,7 @@
  * Layout: tudo (páginas, margens, espaços) é medido em pontos do PDF e multiplicado
  * pela escala atual. Assim o zoom é proporcional e a pinça fica precisa.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { AuthError } from '../auth/googleAuth';
 import { AUTOSAVE_MS } from '../config';
@@ -13,16 +13,19 @@ import type { Services } from '../services';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult, SaveTarget } from '../sync/saveService';
 import { Icon } from '../ui/Icon';
+import { anchorOf, Menu, type Anchor } from '../ui/Popover';
 import { DocumentStore } from '../annotations/documentStore';
+import { PAPER_NAMES, updateSettings, useSettings, type Paper } from '../settings/settings';
 import { extractInWorker } from '../workers/pdfWorkerClient';
-import { PdfPage, type PenSettings } from './PdfPage';
+import { PageThumbs } from './PageThumbs';
+import { PdfPage, type Selection, type TextEdit, type ToolContext } from './PdfPage';
 import { loadPdf, readPageSizes, type PageSize, type PDFDocumentProxy } from './pdfjs';
+import { presetKey, Toolbar } from './Toolbar';
 
 const MARGIN = 10; // pontos
 const GAP = 10; // pontos
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 6;
-const PEN: PenSettings = { color: '#111111', width: 1.4 };
 
 type PdfEntry = Extract<LibraryEntry, { kind: 'pdf' }>;
 
@@ -34,11 +37,29 @@ export type SaveStatus =
   | { kind: 'conflict'; name: string }
   | { kind: 'error'; message: string; needsLogin: boolean };
 
+export type Tab = { id: string; name: string };
+export type NavTarget = { kind: 'library' } | { kind: 'tab'; id: string } | { kind: 'close'; id: string };
+
 type Props = {
   entry: PdfEntry;
   services: Services;
-  onClose: (lastSave: Promise<FlushResult | null>) => void;
+  /** Pastas até o PDF, para mostrar embaixo do nome. */
+  path: string[];
+  tabs: Tab[];
+  /** Sair do PDF (voltar, trocar de aba ou fechar aba). Conta como "fechar": salva e envia. */
+  onNavigate: (lastSave: Promise<FlushResult | null>, to: NavTarget) => void;
+  onSettings: () => void;
 };
+
+const narrowQuery = window.matchMedia('(max-width: 860px)');
+const useNarrow = () =>
+  useSyncExternalStore(
+    (fn) => {
+      narrowQuery.addEventListener('change', fn);
+      return () => narrowQuery.removeEventListener('change', fn);
+    },
+    () => narrowQuery.matches,
+  );
 
 type Loaded = { doc: PDFDocumentProxy; sizes: PageSize[]; ink: DocumentStore };
 
@@ -48,8 +69,16 @@ const nextRevision = () => (lastRevision = Math.max(Date.now(), lastRevision + 1
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export function ReaderScreen({ entry, services, onClose }: Props) {
+export function ReaderScreen({ entry, services, path, tabs, onNavigate, onSettings }: Props) {
   const { repo, store, saver } = services;
+  const settings = useSettings();
+  const narrow = useNarrow();
+  const fingerDraw = settings.fingerDraws;
+  const [menu, setMenu] = useState<Anchor | null>(null);
+  const [thumbsOpen, setThumbsOpen] = useState(false);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [editing, setEditing] = useState<TextEdit | null>(null);
+  const [revealed, setRevealed] = useState<Set<string>>(() => new Set());
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -57,7 +86,6 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
   const [range, setRange] = useState<[number, number]>([0, 2]);
   const [currentPage, setCurrentPage] = useState(0);
   const [pinching, setPinching] = useState(false);
-  const [fingerDraw, setFingerDraw] = useState(false);
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' });
   const [gotoOpen, setGotoOpen] = useState(false);
   const [, forceRender] = useState(0);
@@ -161,6 +189,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
     restored.current = true;
     void store.getView(entry.id).then((view) => {
       if (!view) return;
+      furthest.current = view.furthestPage ?? view.page;
       restoreTo.current = { ...view, page: clamp(view.page, 0, loaded.sizes.length - 1) };
       setZoom(clamp(view.zoom, MIN_ZOOM, MAX_ZOOM));
       forceRender((n) => n + 1);
@@ -191,6 +220,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
 
   // Guardar posição de leitura (com atraso, para não gravar a cada pixel).
   const viewTimer = useRef<number | undefined>(undefined);
+  const furthest = useRef(0);
   const onScroll = () => {
     updateRange();
     window.clearTimeout(viewTimer.current);
@@ -201,9 +231,27 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       let page = 0;
       while (page < layout.tops.length - 1 && layout.tops[page + 1] <= top) page++;
       const offsetInPage = clamp((top - layout.tops[page]) / loaded.sizes[page].height, 0, 1);
-      void store.setView(entry.id, { page, zoom, offsetInPage, updatedAt: Date.now() });
+      furthest.current = Math.max(furthest.current, page);
+      void store.setView(entry.id, {
+        page,
+        zoom,
+        offsetInPage,
+        updatedAt: Date.now(),
+        pageCount: loaded.sizes.length,
+        furthestPage: furthest.current,
+      });
     }, 400);
   };
+
+  const gestureOpts = useMemo(
+    () => ({
+      undo: settings.twoFingerUndo,
+      redo: settings.threeFingerRedo,
+      onUndo: () => loaded?.ink.undo(),
+      onRedo: () => loaded?.ink.redo(),
+    }),
+    [settings.twoFingerUndo, settings.threeFingerRedo, loaded],
+  );
 
   // Pinça para zoom e travas de toque (caneta não rola a página).
   useEffect(() => {
@@ -223,6 +271,12 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       frame: number;
     };
     let pinch: Pinch | null = null;
+    // Toque rápido com dois dedos (desfazer) ou três (refazer).
+    let tap: { start: number; count: number; x: number; y: number; moved: boolean } | null = null;
+    const center = (ts: Touch[]) => ({
+      x: ts.reduce((s, t) => s + t.clientX, 0) / ts.length,
+      y: ts.reduce((s, t) => s + t.clientY, 0) / ts.length,
+    });
     const isStylus = (t: Touch) => (t as Touch & { touchType?: string }).touchType === 'stylus';
     const mid = (a: Touch, b: Touch) => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
 
@@ -237,6 +291,11 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
 
     const onStart = (e: TouchEvent) => {
       const touches = Array.from(e.touches);
+      if (!touches.some(isStylus)) {
+        const c = center(touches);
+        if (!tap || touches.length === 1) tap = { start: performance.now(), count: touches.length, x: c.x, y: c.y, moved: false };
+        else tap.count = Math.max(tap.count, touches.length);
+      }
       if (touches.some(isStylus)) {
         e.preventDefault();
         return;
@@ -277,6 +336,10 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
         e.preventDefault();
         return;
       }
+      if (tap && !tap.moved) {
+        const c = center(touches);
+        if (Math.hypot(c.x - tap.x, c.y - tap.y) > 14) tap.moved = true;
+      }
       if (!pinch || touches.length !== 2) return;
       e.preventDefault();
       const rect = el.getBoundingClientRect();
@@ -288,6 +351,15 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       if (!pinch.frame) pinch.frame = requestAnimationFrame(paint);
     };
     const onEnd = (e: TouchEvent) => {
+      if (e.touches.length === 0 && tap) {
+        const t = tap;
+        tap = null;
+        const still = !t.moved && (!pinch || Math.abs(pinch.k - 1) < 0.04);
+        if (still && performance.now() - t.start < 320) {
+          if (t.count === 2 && gestureOpts.undo) gestureOpts.onUndo();
+          if (t.count === 3 && gestureOpts.redo) gestureOpts.onRedo();
+        }
+      }
       if (!pinch || e.touches.length >= 2) return;
       const p = pinch;
       pinch = null;
@@ -329,7 +401,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
       el.removeEventListener('touchcancel', onEnd);
       el.removeEventListener('gesturestart', stopGesture);
     };
-  }, [layout, zoom, fingerDraw]);
+  }, [layout, zoom, fingerDraw, gestureOpts]);
 
   // Atualiza os botões de desfazer/refazer quando os traços mudam.
   useEffect(() => loaded?.ink.subscribe(() => forceRender((n) => n + 1)), [loaded]);
@@ -399,7 +471,7 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
     };
   }, [saveAndUpload]);
 
-  const close = () => onClose(saveAndUpload());
+  const navigate = (to: NavTarget) => onNavigate(saveAndUpload(), to);
 
   const goToPage = (n: number) => {
     const el = scrollRef.current;
@@ -409,104 +481,223 @@ export function ReaderScreen({ entry, services, onClose }: Props) {
     setGotoOpen(false);
   };
 
+  const zoomBy = (f: number) => {
+    const el = scrollRef.current;
+    if (!el || !layout) return;
+    const next = clamp(zoom * f, MIN_ZOOM, MAX_ZOOM);
+    const k = next / zoom;
+    if (Math.abs(k - 1) < 0.001) return;
+    const ml = Math.max(0, (el.clientWidth - layout.contentW) / 2);
+    const cx = el.scrollLeft + el.clientWidth / 2 - ml;
+    const cy = el.scrollTop + el.clientHeight / 2;
+    const ml2 = Math.max(0, (el.clientWidth - layout.contentW * k) / 2);
+    pendingScroll.current = { left: Math.max(0, cx * k + ml2 - el.clientWidth / 2), top: Math.max(0, cy * k - el.clientHeight / 2) };
+    setZoom(next);
+  };
+
+  // Trocar de ferramenta encerra a seleção e o texto em edição.
+  const tool = settings.tool;
+  useEffect(() => {
+    if (tool !== 'lasso') setSelection(null);
+    if (tool !== 'text') setEditing(null);
+  }, [tool]);
+
+  const toggleTape = useCallback((id: string) => {
+    setRevealed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const key = presetKey(tool);
+  const ctx: ToolContext = useMemo(
+    () => ({
+      tool,
+      preset: key ? settings.presets[key] : null,
+      settings,
+      fingerDraw,
+      selection,
+      setSelection,
+      revealed,
+      toggleTape,
+      editing,
+      setEditing,
+    }),
+    [tool, key, settings, fingerDraw, selection, revealed, toggleTape, editing],
+  );
+
   const ink = loaded?.ink;
   const pageCount = loaded?.sizes.length ?? 0;
+  const dock = narrow && settings.dock === 'top' ? 'bottom' : settings.dock;
+  const name = entry.name.replace(/\.pdf$/i, '');
+
+  const setPaper = (paper: Paper) => updateSettings({ paper });
 
   return (
-    <div className="reader">
-      <header className="reader-bar">
-        <button className="bar-button" onClick={close} aria-label="Voltar para a biblioteca">
-          <Icon name="chevron-left" />
-          <span className="bar-button-label">Biblioteca</span>
-        </button>
-        <div className="reader-title" title={entry.name}>
-          {entry.name.replace(/\.pdf$/i, '')}
+    <div className={`reader dock-${dock}`}>
+      <header className="editor-bar">
+        <div className="editor-left">
+          <button className="icon-button framed" onClick={() => navigate({ kind: 'library' })} aria-label="Voltar para a biblioteca">
+            <Icon name="back" />
+          </button>
+          <div className="editor-name">
+            <span className="editor-title" title={entry.name}>
+              {name}
+            </span>
+            {path.length > 0 && <span className="editor-path">{path.join(' / ')}</span>}
+          </div>
         </div>
-        <div className="reader-tools">
+
+        <div className="editor-center">
+          <div className="history">
+            <button
+              className={thumbsOpen ? 'tool on' : 'tool'}
+              onClick={() => setThumbsOpen((v) => !v)}
+              aria-pressed={thumbsOpen}
+              aria-label="Painel de páginas"
+              title="Painel de páginas"
+              disabled={!loaded}
+            >
+              <Icon name="panel" size={19} />
+            </button>
+            <button className="tool" onClick={() => ink?.undo()} disabled={!ink?.canUndo()} aria-label="Desfazer" title="Desfazer">
+              <Icon name="undo" size={19} />
+            </button>
+            <button className="tool" onClick={() => ink?.redo()} disabled={!ink?.canRedo()} aria-label="Refazer" title="Refazer">
+              <Icon name="redo" size={19} />
+            </button>
+          </div>
+          {dock === 'top' && <Toolbar settings={settings} />}
+        </div>
+
+        <div className="editor-right">
           <StatusBadge status={status} />
-          <button
-            className="icon-button"
-            onClick={() => ink?.undo()}
-            disabled={!ink?.canUndo()}
-            aria-label="Desfazer"
-          >
-            <Icon name="undo" />
-          </button>
-          <button
-            className="icon-button"
-            onClick={() => ink?.redo()}
-            disabled={!ink?.canRedo()}
-            aria-label="Refazer"
-          >
-            <Icon name="redo" />
-          </button>
-          <button
-            className={fingerDraw ? 'icon-button toggled' : 'icon-button'}
-            onClick={() => setFingerDraw((v) => !v)}
-            aria-pressed={fingerDraw}
-            aria-label="Desenhar com o dedo"
-            title="Desenhar com o dedo"
-          >
-            <Icon name="hand" />
-          </button>
-          <button className="page-pill" onClick={() => setGotoOpen((v) => !v)} disabled={!pageCount}>
-            {pageCount ? `${currentPage + 1} / ${pageCount}` : '–'}
+          <button className="icon-button framed" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Mais opções">
+            <Icon name="dots" />
           </button>
         </div>
       </header>
 
+      {tabs.length > 1 && (
+        <nav className="tabs" aria-label="PDFs abertos">
+          {tabs.map((t) => (
+            <div key={t.id} className={t.id === entry.id ? 'tab on' : 'tab'}>
+              <button className="tab-name" onClick={() => t.id !== entry.id && navigate({ kind: 'tab', id: t.id })} aria-current={t.id === entry.id ? 'page' : undefined}>
+                {t.name.replace(/\.pdf$/i, '')}
+              </button>
+              <button className="tab-close" onClick={() => navigate({ kind: 'close', id: t.id })} aria-label={`Fechar ${t.name}`}>
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+          ))}
+        </nav>
+      )}
+
       {gotoOpen && <GoToPage count={pageCount} current={currentPage} onGo={goToPage} onCancel={() => setGotoOpen(false)} />}
 
-      {loadError ? (
-        <div className="center-message">
-          <p>Não foi possível abrir este PDF.</p>
-          <p className="muted">{loadError}</p>
-        </div>
-      ) : !loaded ? (
-        <div className="center-message">
-          <div className="spinner" />
-          <p className="muted">Abrindo…</p>
-        </div>
-      ) : null}
+      <div className="editor-body">
+        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} current={currentPage} onGo={goToPage} />}
 
-      <div
-        ref={scrollRef}
-        className={fingerDraw ? 'reader-scroll finger-draw' : 'reader-scroll'}
-        onScroll={onScroll}
-        style={{ visibility: loaded ? 'visible' : 'hidden' }}
-      >
-        {layout && loaded && (
+        <div className="desk">
+          {loadError ? (
+            <div className="center-message">
+              <p>Não foi possível abrir este PDF.</p>
+              <p className="muted">{loadError}</p>
+            </div>
+          ) : !loaded ? (
+            <div className="center-message">
+              <div className="spinner" />
+              <p className="muted">Abrindo…</p>
+            </div>
+          ) : null}
+
           <div
-            ref={contentRef}
-            className="reader-content"
-            style={{
-              width: layout.contentW,
-              height: layout.contentH,
-              marginLeft: Math.max(0, (containerW - layout.contentW) / 2),
-            }}
+            ref={scrollRef}
+            className={fingerDraw ? 'reader-scroll finger-draw' : 'reader-scroll'}
+            onScroll={onScroll}
+            style={{ visibility: loaded ? 'visible' : 'hidden' }}
           >
-            {loaded.sizes.slice(range[0], range[1] + 1).map((size, i) => {
-              const index = range[0] + i;
-              return (
-                <PdfPage
-                  key={index}
-                  doc={loaded.doc}
-                  index={index}
-                  size={size}
-                  scale={layout.scale}
-                  top={layout.tops[index] * layout.scale}
-                  left={((layout.maxW + 2 * MARGIN - size.width) / 2) * layout.scale}
-                  ink={loaded.ink}
-                  pen={PEN}
-                  fingerDraw={fingerDraw}
-                  suspended={pinching}
-                  hiddenVersion={hiddenVersion}
-                />
-              );
-            })}
+            {layout && loaded && (
+              <div
+                ref={contentRef}
+                className="reader-content"
+                style={{
+                  width: layout.contentW,
+                  height: layout.contentH,
+                  marginLeft: Math.max(0, (containerW - layout.contentW) / 2),
+                }}
+              >
+                {loaded.sizes.slice(range[0], range[1] + 1).map((size, i) => {
+                  const index = range[0] + i;
+                  return (
+                    <PdfPage
+                      key={index}
+                      doc={loaded.doc}
+                      index={index}
+                      size={size}
+                      scale={layout.scale}
+                      top={layout.tops[index] * layout.scale}
+                      left={((layout.maxW + 2 * MARGIN - size.width) / 2) * layout.scale}
+                      ink={loaded.ink}
+                      ctx={ctx}
+                      suspended={pinching}
+                      hiddenVersion={hiddenVersion}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
+
+          {dock !== 'top' && (
+            <div className={`floating-tools at-${dock}`}>
+              <Toolbar settings={settings} vertical={dock === 'left' || dock === 'right'} />
+            </div>
+          )}
+
+          {loaded && (
+            <div className="desk-footer">
+              <button className="page-indicator" onClick={() => setGotoOpen((v) => !v)} aria-label="Ir para a página">
+                Página {currentPage + 1} de {pageCount}
+              </button>
+              <div className="zoom-pill" role="group" aria-label="Zoom">
+                <button onClick={() => zoomBy(1 / 1.25)} aria-label="Diminuir zoom">
+                  <Icon name="minus" size={15} />
+                </button>
+                <button className="zoom-value" onClick={() => zoomBy(1 / zoom)} aria-label="Ajustar à largura">
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button onClick={() => zoomBy(1.25)} aria-label="Aumentar zoom">
+                  <Icon name="plus" size={15} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
+
+      {menu && (
+        <Menu
+          anchor={menu}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: 'Ir para a página…', icon: 'page', onSelect: () => setGotoOpen(true), disabled: !pageCount },
+            { label: 'Painel de páginas', icon: 'panel', checked: thumbsOpen, onSelect: () => setThumbsOpen((v) => !v) },
+            'divider',
+            ...(['claro', 'sepia', 'escuro'] as Paper[]).map((p) => ({
+              label: `Fundo ${PAPER_NAMES[p].toLowerCase()}`,
+              checked: settings.paper === p,
+              onSelect: () => setPaper(p),
+            })),
+            'divider',
+            { label: 'Desenhar com o dedo', icon: 'hand', checked: fingerDraw, onSelect: () => updateSettings({ fingerDraws: !fingerDraw }) },
+            { label: 'Enviar ao Drive agora', icon: 'cloud-up', onSelect: () => void saveAndUpload() },
+            { label: 'Ajustes', icon: 'settings', onSelect: onSettings },
+          ]}
+        />
+      )}
     </div>
   );
 }
@@ -517,28 +708,29 @@ function hideAppAnnotations(doc: PDFDocumentProxy, refs: string[]) {
 }
 
 function StatusBadge({ status }: { status: SaveStatus }) {
-  switch (status.kind) {
-    case 'idle':
-      return null;
-    case 'local':
-      return <span className="status">Salvo no iPad</span>;
-    case 'sending':
-      return <span className="status">Enviando…</span>;
-    case 'sent':
-      return <span className="status ok">No Drive</span>;
-    case 'conflict':
-      return (
-        <span className="status warn" title={`O PDF mudou no Drive. Suas anotações foram para "${status.name}".`}>
-          Conflito: cópia criada
-        </span>
-      );
-    case 'error':
-      return (
-        <span className="status error" title={status.message}>
-          {status.needsLogin ? 'Entrar para enviar' : 'Envio pendente'}
-        </span>
-      );
-  }
+  const [label, icon, cls, title]: [string, string, string, string?] = (() => {
+    switch (status.kind) {
+      case 'idle':
+        return ['Salvo', 'check', 'ok'];
+      case 'local':
+        return ['Salvo no iPad', 'check', ''];
+      case 'sending':
+        return ['Salvando…', 'cloud-up', ''];
+      case 'sent':
+        return ['Salvo no Drive', 'check', 'ok'];
+      case 'conflict':
+        return ['Conflito: cópia criada', 'alert', 'warn', `O PDF mudou no Drive. Suas anotações foram para “${status.name}”.`];
+      case 'error':
+        if (status.needsLogin) return ['Entrar para enviar', 'alert', 'error', status.message];
+        return [navigator.onLine ? 'Envio pendente' : 'Aguardando internet', 'cloud', 'warn', status.message];
+    }
+  })();
+  return (
+    <span className={`status ${cls}`} title={title} role="status">
+      <Icon name={icon} size={15} />
+      <span className="status-text">{label}</span>
+    </span>
+  );
 }
 
 function GoToPage({

@@ -1,5 +1,4 @@
-// Gera os ícones PNG do app (sem dependências): fundo azul, folha branca,
-// uma faixa de marca-texto amarela e três linhas de texto.
+// Gera os ícones PNG do app (sem dependências).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 
@@ -48,21 +47,21 @@ function png(size, pixel) {
   ]);
 }
 
-const blue = [37, 99, 235];
-const white = [255, 255, 255];
-const ink = [148, 163, 184];
-const yellow = [253, 224, 71];
+const plum = [106, 70, 194];
+const paper = [250, 248, 244];
+const rule = [182, 163, 230];
+const margin = [192, 112, 90];
 
+// Folha creme sobre roxo, com a linha da margem (o nome do app) e três linhas pautadas.
 function icon(u, v) {
-  const inPage = u > 0.24 && u < 0.76 && v > 0.18 && v < 0.82;
-  if (!inPage) return blue;
-  const lines = [0.36, 0.5, 0.64];
-  for (const [i, ly] of lines.entries()) {
-    const right = i === 2 ? 0.56 : 0.66;
-    if (u > 0.33 && u < right && Math.abs(v - ly) < 0.022) return ink;
-    if (i === 1 && u > 0.3 && u < 0.7 && Math.abs(v - ly) < 0.05) return yellow;
+  const inPage = u > 0.25 && u < 0.75 && v > 0.17 && v < 0.83;
+  if (!inPage) return plum;
+  if (Math.abs(u - 0.36) < 0.012) return margin;
+  for (const [i, ly] of [0.38, 0.5, 0.62].entries()) {
+    const right = i === 2 ? 0.58 : 0.67;
+    if (u > 0.41 && u < right && Math.abs(v - ly) < 0.016) return rule;
   }
-  return white;
+  return paper;
 }
 
 mkdirSync('public/icons', { recursive: true });

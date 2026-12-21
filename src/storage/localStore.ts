@@ -30,6 +30,10 @@ export type FileRef = {
   thumbnailLink?: string;
   size?: number;
   openedAt?: number;
+  /** Pasta escolhida (do app) onde o PDF está: dá a cor da lombada. */
+  rootId?: string;
+  /** Caminho das pastas, para mostrar no topo do editor. */
+  path?: string[];
 };
 
 /** Cor e ícone escolhidos para uma pasta (só no app). */

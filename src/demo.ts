@@ -31,6 +31,7 @@ export async function createDemoServices(): Promise<Services> {
   const drive = new FakeDrive();
   drive.addFolder('demo', 'Exemplo');
   drive.addPdf('demo-pdf', 'Cardiologia - exemplo.pdf', 'demo', await samplePdf());
+  drive.addPdf('demo-pdf-2', 'Pneumologia - exemplo.pdf', 'demo', await samplePdf());
   const store = await LocalStore.open('estudo-demo');
   await store.setRoots([{ id: 'demo', name: 'Exemplo' }]);
   const repo = new LibraryRepository(drive, store);
