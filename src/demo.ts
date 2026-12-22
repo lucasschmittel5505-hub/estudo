@@ -52,6 +52,13 @@ export async function createDemoServices(): Promise<Services> {
     drive.addPdf(`${root.id}-pdf`, `${root.name} - resumo.pdf`, root.id, await samplePdf());
     roots.push(root);
   }
+  // ?subpastas=N: a primeira pasta com várias subpastas, como a de um semestre.
+  const subs = ['Aula 01', 'Dermatologia', 'Endocrinologia', 'Farmacologia Clínica', 'Radiologia', 'Reumatologia', 'Ortopedia e Traumatologia', 'Gestão em Saúde'];
+  for (let i = 0; i < Number(new URLSearchParams(location.search).get('subpastas') ?? 0); i++) {
+    const id = `demo-s${i}`;
+    drive.addFolder(id, subs[i % subs.length] + (i >= subs.length ? ` ${i + 1}` : ''), 'demo');
+    drive.addPdf(`${id}-pdf`, `Resumo ${i + 1}.pdf`, id, await samplePdf());
+  }
   await store.setRoots(roots.slice(0, wanted));
   Object.assign(window, { acantoDrive: drive });
   drive.offline = new URLSearchParams(location.search).has('offline');

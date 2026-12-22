@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
 import { useBackStep } from './backGesture';
 import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
-import { LibraryScreen, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
+import { LibraryScreen, placeBack, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
 import { createServices, type Services } from './services';
 import { noteWhere, takeWhere } from './sync/resume';
 import { LogoutSheet } from './ui/LogoutSheet';
@@ -68,7 +68,7 @@ export default function App() {
     window.addEventListener('pageshow', fresh);
     return () => window.removeEventListener('pageshow', fresh);
   }, []);
-  useBackStep(() => setPlace((p) => (p.view === 'folder' && p.trail.length > 1 ? { view: 'folder', trail: p.trail.slice(0, -1) } : { view: 'home' })), !current);
+  useBackStep(() => setPlace(placeBack), !current);
 
   useEffect(() => noteWhere({ place, current }), [place, current]);
   useIdleChores(services, !current && !settingsOpen, entered && !demo);

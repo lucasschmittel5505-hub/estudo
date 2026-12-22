@@ -1,6 +1,6 @@
 /**
- * Biblioteca: uma superfície só. Em cima, a fila de capas para continuar lendo; embaixo,
- * as pastas em linhas largas. Entrar numa pasta troca o conteúdo, não a tela.
+ * Biblioteca: uma superfície só. Cada pasta escolhida é uma região com as subpastas já à
+ * vista. Entrar numa pasta troca o conteúdo, não a tela.
  * Tudo aparece na hora com o que está guardado no aparelho e se atualiza por trás.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -22,6 +22,11 @@ import { FolderPicker } from './FolderPicker';
 
 export type Crumb = { id: string; name: string };
 export type Place = { view: 'home' } | { view: 'recent' } | { view: 'favorites' } | { view: 'folder'; trail: Crumb[] };
+
+/** Um passo atrás. As subpastas já aparecem no início, então delas se volta direto para lá. */
+export function placeBack(place: Place): Place {
+  return place.view === 'folder' && place.trail.length > 2 ? { view: 'folder', trail: place.trail.slice(0, -1) } : { view: 'home' };
+}
 export type PdfEntry = Extract<LibraryEntry, { kind: 'pdf' }>;
 export type OpenContext = { rootId?: string; path: string[] };
 
@@ -184,6 +189,8 @@ export function LibraryScreen(props: Props) {
               roots={roots}
               recents={recents}
               favorites={favorites}
+              live={state.online && state.connected}
+              lastSyncAt={state.lastSyncAt}
               onAddFolder={addFolder}
               onAll={(view) => onPlace({ view })}
               onFolder={(trail) => onPlace({ view: 'folder', trail })}
@@ -287,10 +294,12 @@ function Header({ title, above, children }: { title: string; above?: ReactNode; 
 /** Caminho até aqui. Num caminho comprido, o meio vira reticências. */
 function Path({ trail, onTrail }: { trail: Crumb[]; onTrail: (t: Crumb[]) => void }) {
   const steps = [{ name: 'Biblioteca', to: [] as Crumb[] }, ...trail.slice(0, -1).map((c, i) => ({ name: c.name, to: trail.slice(0, i + 1) }))];
+  // Mesma regra de placeBack.
+  const back = steps[trail.length > 2 ? steps.length - 1 : 0];
   const shown = steps.length > 3 ? [steps[0], null, ...steps.slice(-2)] : steps;
   return (
     <nav className="path" aria-label="Caminho">
-      <button className="path-back" onClick={() => onTrail(trail.slice(0, -1))} aria-label={`Voltar para ${steps[steps.length - 1].name}`}>
+      <button className="path-back" onClick={() => onTrail(back.to)} aria-label={`Voltar para ${back.name}`}>
         <Icon name="chevron-left" size={20} />
       </button>
       {shown.map((s, i) => (
@@ -326,6 +335,9 @@ type HomeProps = {
   roots: RootFolder[];
   recents: FileRef[];
   favorites: FileRef[];
+  /** Dá para perguntar ao Drive agora. */
+  live: boolean;
+  lastSyncAt: number | null;
   onAddFolder: () => void;
   onAll: (view: 'recent' | 'favorites') => void;
   onFolder: (trail: Crumb[]) => void;
@@ -356,16 +368,11 @@ async function catalogue(repo: LibraryRepository, roots: RootFolder[], known: Fi
   return { folders, items: [...items.values()] };
 }
 
-/** Fila escolhida na última vez (some ao fechar o app). */
-let lastRow: 'recent' | 'favorites' = 'recent';
-
-function Home({ shelf, repo, roots, recents, favorites, onAddFolder, onAll, onFolder, onSettings, onLogout }: HomeProps) {
-  const [row, setRow] = useState(lastRow);
+function Home({ shelf, repo, roots, recents, favorites, live, lastSyncAt, onAddFolder, onAll, onFolder, onSettings, onLogout }: HomeProps) {
   const [menu, setMenu] = useState<Anchor | null>(null);
   const [query, setQuery] = useState('');
   const [all, setAll] = useState<Found | null>(null);
   const searching = query.trim() !== '';
-  const files = row === 'favorites' ? favorites : recents;
 
   useEffect(() => {
     if (!searching) return;
@@ -389,6 +396,12 @@ function Home({ shelf, repo, roots, recents, favorites, onAddFolder, onAll, onFo
     <>
       <Header title="Biblioteca">
         {roots.length > 0 && <Search label="Buscar PDF ou pasta" value={query} onChange={setQuery} />}
+        <button className="icon-button wide-only" onClick={() => onAll('recent')} aria-label="Recentes">
+          <Icon name="clock" size={22} />
+        </button>
+        <button className="icon-button wide-only" onClick={() => onAll('favorites')} aria-label="Favoritos">
+          <Icon name="star" size={22} />
+        </button>
         <button className="icon-button" onClick={onAddFolder} aria-label="Adicionar pasta do Drive">
           <Icon name="plus" size={22} />
         </button>
@@ -402,6 +415,9 @@ function Home({ shelf, repo, roots, recents, favorites, onAddFolder, onAll, onFo
           onClose={() => setMenu(null)}
           label="Menu"
           items={[
+            { label: 'Recentes', icon: 'clock', onSelect: () => onAll('recent') },
+            { label: 'Favoritos', icon: 'star', onSelect: () => onAll('favorites') },
+            'divider',
             { label: 'Ajustes', icon: 'settings', onSelect: onSettings },
             ...(onLogout ? (['divider', { label: 'Sair da conta', icon: 'exit', onSelect: onLogout }] as const) : []),
           ]}
@@ -418,35 +434,10 @@ function Home({ shelf, repo, roots, recents, favorites, onAddFolder, onAll, onFo
         </>
       )}
 
-      {!searching && files.length + recents.length > 0 && (
-        <section>
-          <div className="row-head">
-            <div className="row-tabs" role="radiogroup" aria-label="Fila de capas">
-              {ROWS.map(([id, label]) => (
-                <button key={id} role="radio" aria-checked={row === id} onClick={() => setRow((lastRow = id))}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            {files.length > 6 && (
-              <button className="text-button" onClick={() => onAll(row)}>
-                Ver todos
-              </button>
-            )}
-          </div>
-          {files.length ? (
-            <div key={row} className="shelf one-row">
-              {files.slice(0, 12).map((f) => (
-                <PdfItem key={f.id} shelf={shelf} item={toItem(f)} />
-              ))}
-            </div>
-          ) : (
-            <p className="empty-line">{row === 'favorites' ? NO_FAVORITES : 'Os PDFs que você abrir aparecem aqui.'}</p>
-          )}
-        </section>
-      )}
-
-      {!searching && roots.length > 0 && <Folders shelf={shelf} trails={roots.map((r) => [r])} onOpen={onFolder} />}
+      {!searching &&
+        roots.map((root) => (
+          <Region key={root.id} shelf={shelf} repo={repo} root={root} only={roots.length === 1} openedAt={recents} live={live} lastSyncAt={lastSyncAt} onFolder={onFolder} />
+        ))}
 
       {roots.length === 0 && (
         <div className="empty">
@@ -461,10 +452,92 @@ function Home({ shelf, repo, roots, recents, favorites, onAddFolder, onAll, onFo
   );
 }
 
-const ROWS = [
-  ['recent', 'Continuar lendo'],
-  ['favorites', 'Favoritos'],
-] as const;
+/** Quando cada pasta do início foi relida do Drive. */
+const asked = new Map<string, number>();
+const ASK_AGAIN_MS = 60_000;
+/** Com várias pastas na tela, cada uma mostra até aqui; o resto fica a um toque. */
+const FEW = 8;
+
+type RegionProps = {
+  shelf: ShelfContext;
+  repo: LibraryRepository;
+  root: RootFolder;
+  /** É a única pasta do app: mostra tudo o que há nela. */
+  only: boolean;
+  openedAt: FileRef[];
+  live: boolean;
+  lastSyncAt: number | null;
+  onFolder: (trail: Crumb[]) => void;
+};
+
+/** Uma pasta escolhida, com as subpastas (e os PDFs soltos) à vista. */
+function Region({ shelf, repo, root, only, openedAt, live, lastSyncAt, onFolder }: RegionProps) {
+  const { id } = root;
+  const [entries, setEntries] = useState<LibraryEntry[] | null>(() => seen.get(id) ?? null);
+  const [menu, setMenu] = useState<Anchor | null>(null);
+  const hold = useHold((el) => setMenu(anchorOf(el)));
+
+  // Primeiro o que está guardado; o Drive responde por trás, no máximo uma vez por minuto.
+  useEffect(() => {
+    let alive = true;
+    let fresh = false;
+    const show = (list: LibraryEntry[]) => {
+      seen.set(id, list);
+      if (alive) setEntries(list);
+    };
+    void repo
+      .listCached(id)
+      .then((list) => list && !fresh && show(list))
+      .catch(() => undefined);
+    if (live && Date.now() - (asked.get(id) ?? 0) > ASK_AGAIN_MS) {
+      asked.set(id, Date.now());
+      repo.list(id).then(
+        (list) => {
+          fresh = true;
+          show(list);
+        },
+        () => asked.delete(id),
+      );
+    }
+    return () => {
+      alive = false;
+    };
+  }, [repo, id, live, lastSyncAt]);
+
+  const sort = shelf.settings.librarySort;
+  const shown = useMemo(() => entries && arrange(entries, sort, openedAt), [entries, sort, openedAt]);
+  const folders = shown?.folders ?? [];
+  const pdfs = shown?.pdfs ?? [];
+  const some = only ? folders : folders.slice(0, FEW);
+  const rest = folders.length - some.length;
+  const ctx: OpenContext = { rootId: id, path: [root.name] };
+
+  return (
+    <section className="region">
+      <h2>
+        <button className="region-name" {...hold} onClick={() => onFolder([root])}>
+          <span className="ellipsis">{root.name}</span>
+          {shelf.kept.pinnedFolders.has(id) && <Mark state="ready" />}
+          <Icon name="chevron-right" size={18} />
+        </button>
+      </h2>
+      {menu && <Menu anchor={menu} onClose={() => setMenu(null)} items={folderItems(shelf, [root])} label="Opções da pasta" />}
+
+      {!shown && (live ? <div className="spinner" /> : <p className="empty-line">Ainda não há nada guardado desta pasta. Ela aparece quando o app conectar ao Google.</p>)}
+      {shown && folders.length + pdfs.length === 0 && <p className="empty-line">Esta pasta não tem PDFs nem subpastas.</p>}
+      <Folders shelf={shelf} trails={some.map((f) => [root, { id: f.id, name: f.name }])} onOpen={onFolder} columns />
+      {only ? (
+        <Pdfs shelf={shelf} items={pdfs.map((entry) => ({ entry, ctx }))} />
+      ) : (
+        rest + pdfs.length > 0 && (
+          <button className="text-button region-more" onClick={() => onFolder([root])}>
+            {[rest && (rest === 1 ? 'Mais 1 pasta' : `Mais ${rest} pastas`), pdfs.length && (pdfs.length === 1 ? '1 PDF solto' : `${pdfs.length} PDFs soltos`)].filter(Boolean).join(' e ')}
+          </button>
+        )
+      )}
+    </section>
+  );
+}
 
 // ---------------------------------------------------------------- Recentes e Favoritos
 
@@ -495,6 +568,21 @@ const SORTS: [Settings['librarySort'], string][] = [
   ['modified', 'Alterados por último'],
   ['name', 'Por nome'],
 ];
+
+/** Subpastas por nome e PDFs na ordem escolhida. */
+function arrange(list: LibraryEntry[], sort: Settings['librarySort'], openedAt: FileRef[]) {
+  const opened = new Map(openedAt.map((r) => [r.id, r.openedAt ?? 0]));
+  return {
+    folders: list.filter((e) => e.kind === 'folder').sort(byName),
+    pdfs: list
+      .filter((e): e is PdfEntry => e.kind === 'pdf')
+      .sort((a, b) => {
+        if (sort === 'modified') return b.modifiedTime.localeCompare(a.modifiedTime);
+        if (sort === 'opened') return (opened.get(b.id) ?? 0) - (opened.get(a.id) ?? 0) || byName(a, b);
+        return byName(a, b);
+      }),
+  };
+}
 
 type FolderProps = {
   shelf: ShelfContext;
@@ -561,16 +649,7 @@ function FolderView({ shelf, repo, online, connected, trail, openedAt, onTrail, 
     if (!entries) return null;
     const q = fold(query.trim());
     const list = entries.filter((e) => fold(e.name).includes(q));
-    const folders = list.filter((e) => e.kind === 'folder').sort(byName);
-    const opened = new Map(openedAt.map((r) => [r.id, r.openedAt ?? 0]));
-    const pdfs = list
-      .filter((e): e is PdfEntry => e.kind === 'pdf')
-      .sort((a, b) => {
-        if (settings.librarySort === 'modified') return b.modifiedTime.localeCompare(a.modifiedTime);
-        if (settings.librarySort === 'opened') return (opened.get(b.id) ?? 0) - (opened.get(a.id) ?? 0) || byName(a, b);
-        return byName(a, b);
-      });
-    return { folders, pdfs };
+    return arrange(list, settings.librarySort, openedAt);
   }, [entries, query, settings.librarySort, openedAt]);
 
   const list = settings.libraryView === 'list';
@@ -698,12 +777,12 @@ function useCounts(repo: LibraryRepository, ids: string) {
 }
 
 /** Pastas em linhas largas. As opções ficam no toque longo e dentro da pasta. */
-function Folders({ shelf, trails, onOpen }: { shelf: ShelfContext; trails: Crumb[][]; onOpen: (trail: Crumb[]) => void }) {
+function Folders({ shelf, trails, onOpen, columns }: { shelf: ShelfContext; trails: Crumb[][]; onOpen: (trail: Crumb[]) => void; columns?: boolean }) {
   const [menu, setMenu] = useState<{ anchor: Anchor; trail: Crumb[] } | null>(null);
   useCounts(shelf.repo, trails.map((t) => t[t.length - 1].id).join(' '));
   if (!trails.length) return null;
   return (
-    <ul className="folders">
+    <ul className={columns ? 'folders columns' : 'folders'}>
       {trails.map((trail) => (
         <FolderRow key={trail[trail.length - 1].id} shelf={shelf} trail={trail} onOpen={onOpen} onMenu={(anchor) => setMenu({ anchor, trail })} />
       ))}
