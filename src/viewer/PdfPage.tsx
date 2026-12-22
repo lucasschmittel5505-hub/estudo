@@ -16,7 +16,7 @@ import type { DocumentStore } from '../annotations/documentStore';
 import { eraseInkArea, hitByScribble, hitTest, isNearlyStraight, isScribble, snapLine } from '../annotations/geometry';
 import { annotationBounds, type Annotation, type Bounds, type HighlightAnnotation, type InkAnnotation, type InkPoint, type Pt } from '../annotations/model';
 import { HIGHLIGHT_ALPHA, INK_VERSION, PenShape, shapeGroups } from '../annotations/render';
-import { Streamliner } from '../annotations/smoothing';
+import { InkSmoother, type TimedPt } from '../annotations/smoothing';
 import type { Preset, Settings, ToolId } from '../settings/settings';
 import { activity } from './activity';
 import { drawAnnotation, drawFresh, drawPenGroups, mergeHighlights, penGroupsArea } from './canvasRender';
@@ -37,6 +37,7 @@ import {
   type Area,
 } from './pageLayers';
 import { fontWidths, releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy, type PDFPageProxy } from './pdfjs';
+import { LANDING_MS } from './restingHand';
 import { drawTip, hideTip, predicted, resetTip } from './penTip';
 import { enqueue, kickQueue, PRIORITY } from './renderQueue';
 import { buildPageText, HighlightTracker, type PageText } from './textChars';
@@ -103,7 +104,7 @@ type PenGesture = {
   /** Pontos em pixels da tela (css) e em pontos do PDF. */
   css: InkPoint[];
   points: InkPoint[];
-  smoother: Streamliner;
+  smoother: InkSmoother;
   /** O desenho do traço, o mesmo do definitivo; e a grade de pixels da camada viva. */
   shape: PenShape;
   grid: DOMMatrix;
@@ -685,9 +686,9 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   /** O fim do traço, ainda mudando: até a caneta, com a ponta afinada, mais a previsão. */
   const paintTip = (g: PenGesture, ahead: Pt[]) => {
     if (!tipRef.current) return;
-    const end = g.smoother.end();
-    const pressure = g.points[g.points.length - 1].pressure;
-    const extra = [...(end ? [{ ...toPdf(end), pressure: end.pressure }] : []), ...ahead.map((p) => ({ ...toPdf(p), pressure }))];
+    const rest = g.smoother.rest();
+    const { pressure } = rest[rest.length - 1] ?? g.css[g.css.length - 1];
+    const extra = [...rest.map((p) => ({ ...toPdf(p), pressure: p.pressure })), ...ahead.map((p) => ({ ...toPdf(p), pressure }))];
     const groups = g.shape.rest(extra);
     drawTip(tipRef.current, g.grid, penGroupsArea(groups, toCss, scale), cssW, cssH, (c2d) => drawPenGroups(c2d, groups, g.color, toCss, scale));
   };
@@ -811,12 +812,14 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   // ---------------------------------------------------------- entrada
 
   const drawingInput = (e: PointerEvent) =>
-    !ctx.readOnly && (e.pointerType === 'pen' || e.pointerType === 'mouse' || (ctx.fingerDraw && e.pointerType === 'touch'));
+    !ctx.readOnly && (e.pointerType === 'pen' || e.pointerType === 'mouse' || (ctx.fingerDraw && e.pointerType === 'touch' && activity.sinceWriting() > LANDING_MS));
 
   const local = (e: PointerEvent): Pt => {
     const rect = rectRef.current!;
     return { x: ((e.clientX - rect.left) * cssW) / rect.width, y: ((e.clientY - rect.top) * cssH) / rect.height };
   };
+
+  const timed = (e: PointerEvent): TimedPt => ({ ...local(e), pressure: pressureOf(e), t: e.timeStamp });
 
   const eraseAt = (g: EraseGesture, p: Pt) => {
     const r = ctx.settings.eraser.size / scale;
@@ -903,8 +906,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       if (!c2d || !ctx.preset) return;
       const { color, width } = ctx.preset;
       ghosts.current = [];
-      const smoother = new Streamliner(0.15, 0.35);
-      const first = smoother.push({ ...css, pressure: pressureOf(e) })!;
+      const first = { ...css, pressure: pressureOf(e) };
       const g: PenGesture = {
         kind: 'pen',
         id,
@@ -914,7 +916,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         c2d,
         css: [first],
         points: [{ ...p, pressure: first.pressure }],
-        smoother,
+        smoother: new InkSmoother({ ...first, t: e.timeStamp }),
         shape: new PenShape(width),
         grid: c2d.getTransform(),
         start: performance.now(),
@@ -961,9 +963,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         return;
       }
       const from = g.css.length;
-      for (const ev of events) {
-        const s = g.smoother.push({ ...local(ev), pressure: pressureOf(ev) });
-        if (!s) continue;
+      for (const s of g.smoother.add(events.map(timed))) {
         g.css.push(s);
         const q = { ...toPdf(s), pressure: s.pressure };
         g.points.push(q);
@@ -1061,8 +1061,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     if (g.line) {
       points = lineEnds(g.line);
     } else {
-      const end = g.smoother.end();
-      if (end) points.push({ ...toPdf(end), pressure: end.pressure });
+      points.push(...g.smoother.rest().map((p) => ({ ...toPdf(p), pressure: p.pressure })));
       // Rabisco por cima de algo: apaga (como no GoodNotes).
       if (ctx.settings.scribbleErase && isScribble(points, performance.now() - g.start, scale)) {
         const hit = hitByScribble(ink.forPage(index), points, 4 / scale + g.width / 2);

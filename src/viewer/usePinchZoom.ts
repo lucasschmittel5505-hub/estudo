@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 import { activity } from './activity';
+import { RestingHand } from './restingHand';
 import { TapWatch, type Contact } from './taps';
 
 export const MIN_ZOOM = 0.5;
@@ -71,7 +72,8 @@ export function usePinchZoom(options: Options) {
     const taps = new TapWatch();
     let lastTap: { t: number; x: number; y: number } | null = null;
     let tapTimer = 0;
-    let fingersDown = 0;
+    let fingersDown: number[] = [];
+    const hand = new RestingHand();
 
     const isStylus = (t: Touch) => !latest.current.readOnly && (t as Touch & { touchType?: string }).touchType === 'stylus';
     const fingers = (e: TouchEvent) => Array.from(e.touches).filter((t) => !isStylus(t));
@@ -181,12 +183,19 @@ export function usePinchZoom(options: Options) {
     const onStart = (e: TouchEvent) => {
       const touches = Array.from(e.touches);
       const mine = fingers(e);
-      fingersDown = mine.length;
+      fingersDown = mine.map((t) => t.identifier);
+      hand.keep(fingersDown);
+      hand.look(contacts(Array.from(e.changedTouches).filter((t) => !isStylus(t))), activity.sinceWriting(), true);
       if (mine.length !== touches.length || activity.isPenDown() || settling) {
         // Caneta na tela: nada rola, e o iPad não transforma a escrita em texto.
         const drawingFinger = activity.isPenDown() && latest.current.fingerDraw && mine.length === touches.length;
         e.preventDefault();
         if (!drawingFinger) return taps.forget();
+      }
+      if (hand.resting && !pinch?.active) {
+        e.preventDefault();
+        pinch = null;
+        return taps.forget();
       }
       const c = center(mine);
       const still = !latest.current.fingerDraw && !activity.busy() && !activity.scrolledRecently(120);
@@ -208,6 +217,13 @@ export function usePinchZoom(options: Options) {
       if (mine.length !== e.touches.length || activity.isPenDown() || settling || (latest.current.fingerDraw && mine.length === 1)) {
         e.preventDefault();
         return;
+      }
+      if (!pinch?.active) {
+        if (!activity.scrolledRecently(120)) hand.look(contacts(mine), activity.sinceWriting(), false);
+        if (hand.resting) {
+          if (e.cancelable) e.preventDefault();
+          return taps.forget();
+        }
       }
       taps.move(contacts(mine));
       if (!pinch || mine.length !== 2) return;
@@ -249,8 +265,10 @@ export function usePinchZoom(options: Options) {
     };
 
     const onEnd = (e: TouchEvent) => {
-      const left = fingers(e).length;
-      fingersDown = left;
+      fingersDown = fingers(e).map((t) => t.identifier);
+      const left = fingersDown.length;
+      hand.keep(fingersDown);
+      if (!hand.resting && !activity.isPenDown()) el.classList.remove('pen-lock');
       if (e.type === 'touchcancel') taps.forget();
       const tap = taps.end(performance.now(), e.touches.length);
       const { undo, redo, onUndo, onRedo } = latest.current;
@@ -270,8 +288,10 @@ export function usePinchZoom(options: Options) {
         lastTap = null;
         taps.forget();
         if (pinch && !pinch.active) pinch = null;
-        if (fingersDown > 0 && !latest.current.fingerDraw) el.classList.add('pen-lock');
-      } else el.classList.remove('pen-lock');
+        // Dedo desenhando também passa por aqui: só a caneta faz do resto uma mão apoiada.
+        if (activity.sinceWriting() === 0) hand.hold(fingersDown);
+        if (fingersDown.length && !latest.current.fingerDraw) el.classList.add('pen-lock');
+      } else if (!hand.resting) el.classList.remove('pen-lock');
     });
 
     // App escondido no meio da pinça: conclui já (as animações param e o fim dos toques pode não vir).
@@ -279,7 +299,9 @@ export function usePinchZoom(options: Options) {
       window.clearTimeout(tapTimer);
       lastTap = null;
       taps.forget();
-      fingersDown = 0;
+      fingersDown = [];
+      hand.clear();
+      el.classList.remove('pen-lock');
       const p = pinch;
       pinch = null;
       if (settling) {
