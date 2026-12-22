@@ -1,5 +1,5 @@
-/** Partes fixas do leitor: faixa do topo (voltar, nome, menu), barra de ferramentas, sincronização e rodapé. */
-import { useState } from 'react';
+/** Partes fixas do leitor: faixa do topo (voltar, abas, menu), barra de ferramentas, sincronização e rodapé. */
+import { useState, type ReactNode } from 'react';
 
 import type { DocumentStore } from '../annotations/documentStore';
 import type { Settings } from '../settings/settings';
@@ -11,7 +11,8 @@ import { Toolbar } from './Toolbar';
 import type { SaveStatus } from './useDocumentSession';
 
 type TopProps = {
-  title: string;
+  /** Nome do PDF ou abas, e o botão de abrir outro. */
+  children: ReactNode;
   narrow: boolean;
   settings: Settings;
   ink: DocumentStore | undefined;
@@ -23,14 +24,14 @@ type TopProps = {
   onMenu: (a: Anchor) => void;
 };
 
-export function ReaderTopBar({ title, narrow, settings, ink, status, readOnly, sync, onBack, onMenu }: TopProps) {
+export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly, sync, onBack, onMenu }: TopProps) {
   return (
     <>
       <header className="editor-bar">
         <button className="icon-button" onClick={onBack} aria-label="Voltar para a biblioteca">
           <Icon name="chevron-left" size={24} />
         </button>
-        <span className="editor-title">{title}</span>
+        {children}
         <button className="icon-button" onClick={(e) => onMenu(anchorOf(e.currentTarget))} aria-label="Mais opções">
           <Icon name="dots" size={22} />
         </button>

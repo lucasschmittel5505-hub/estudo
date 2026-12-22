@@ -7,14 +7,13 @@ import { createServices, type Services } from './services';
 import { noteWhere, takeWhere } from './sync/resume';
 import { LogoutSheet } from './ui/LogoutSheet';
 import { LoginScreen, SetupScreen } from './ui/Welcome';
+import { addTab, closeTab, keepInRoots, loadTabs, saveTabs, type OpenTab } from './tabs';
 import { useIdleChores } from './useIdleChores';
 
 // O leitor (pdf.js e pdf-lib) só carrega quando um PDF é aberto: a biblioteca abre mais rápido.
 const ReaderScreen = lazy(() => import('./viewer/ReaderScreen').then((m) => ({ default: m.ReaderScreen })));
 const SettingsSheet = lazy(() => import('./settings/SettingsSheet').then((m) => ({ default: m.SettingsSheet })));
 const demo = new URLSearchParams(location.search).has('demo');
-
-type OpenTab = { entry: PdfEntry; ctx: OpenContext };
 
 const loginMessage = handleRedirect();
 /** Se o app acabou de ir ao Google (ou trocar de versão), volta para onde estava. */
@@ -41,6 +40,7 @@ export default function App() {
   const [failed, setFailed] = useState<Error | null>(null);
   const [place, setPlace] = useState<Place>(resumed?.place ?? { view: 'home' });
   const [current, setCurrent] = useState<OpenTab | null>(resumed?.current ?? null);
+  const [tabs, setTabs] = useState<OpenTab[]>(() => (resumed?.current ? addTab(loadTabs(), resumed.current) : loadTabs()));
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(entered ? loginMessage : null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -70,6 +70,7 @@ export default function App() {
   }, []);
   useBackStep(() => setPlace(placeBack), !current);
 
+  useEffect(() => saveTabs(tabs), [tabs]);
   useEffect(() => noteWhere({ place, current }), [place, current]);
   useIdleChores(services, !current && !settingsOpen, entered && !demo);
 
@@ -86,6 +87,8 @@ export default function App() {
         path: ctx.path,
       });
       setCurrent({ entry, ctx });
+      setTabs((old) => addTab(old, { entry, ctx }));
+      void services?.store.getRoots().then((roots) => setTabs((old) => keepInRoots(old, roots)));
     },
     [services],
   );
@@ -94,6 +97,20 @@ export default function App() {
     void lastSave.finally(() => setRefreshKey((n) => n + 1));
     setCurrent(null);
   }, []);
+
+  const switchTo = (tab: OpenTab, lastSave: Promise<unknown>) => {
+    void lastSave.finally(() => setRefreshKey((n) => n + 1));
+    open(tab.entry, tab.ctx);
+  };
+
+  /** lastSave vem quando a aba fechada é a que está na tela: a vizinha toma o lugar. */
+  const close = (id: string, lastSave?: Promise<unknown>) => {
+    const { tabs: left, next } = closeTab(tabs, id);
+    setTabs(left);
+    if (!lastSave) return;
+    if (next) switchTo(next, lastSave);
+    else back(lastSave);
+  };
 
   // Sem o armazenamento do aparelho nada funciona: a tela de erro oferece recarregar.
   if (failed) throw failed;
@@ -137,6 +154,9 @@ export default function App() {
           services={services}
           onBack={back}
           onSettings={() => setSettingsOpen(true)}
+          tabs={tabs}
+          onSwitch={switchTo}
+          onCloseTab={close}
         />
         {settingsSheet}
         {logoutSheet}

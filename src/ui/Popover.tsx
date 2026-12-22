@@ -83,9 +83,12 @@ export type MenuItem = {
   disabled?: boolean;
 };
 
-export function Menu({ anchor, items, onClose, label }: { anchor: Anchor; items: (MenuItem | 'divider')[]; onClose: () => void; label?: string }) {
+type MenuProps = { anchor: Anchor; items: (MenuItem | 'divider')[]; onClose: () => void; label?: string; /** Acima dos itens. */ children?: ReactNode };
+
+export function Menu({ anchor, items, onClose, label, children }: MenuProps) {
   return (
     <Popover anchor={anchor} onClose={onClose} className="menu" label={label}>
+      {children}
       {items.map((it, i) =>
         it === 'divider' ? (
           <div key={i} className="menu-divider" />

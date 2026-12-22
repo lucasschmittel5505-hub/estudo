@@ -10,6 +10,7 @@ import type { LibraryEntry } from '../repo/libraryRepository';
 import type { Services } from '../services';
 import { useBackStep } from '../backGesture';
 import { updateSettings, useSettings } from '../settings/settings';
+import type { OpenTab } from '../tabs';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult } from '../sync/saveService';
 import type { Bounds } from '../annotations/model';
@@ -25,6 +26,7 @@ import { PerfOverlay } from './PerfOverlay';
 import { alignToScreen } from './pageLayers';
 import { keepCenter, pageAt, pageShown, type Layout, type View } from './place';
 import { GoToPage, ReaderFooter, ReaderTopBar } from './ReaderChrome';
+import { OpenOther, TabStrip } from './TabStrip';
 import { useDocumentSession } from './useDocumentSession';
 import { MAX_ZOOM, MIN_ZOOM, usePinchZoom } from './usePinchZoom';
 import './viewer.css';
@@ -55,6 +57,11 @@ type Props = {
   /** Sair do PDF. Conta como "fechar": salva e envia. */
   onBack: (lastSave: Promise<FlushResult | null>) => void;
   onSettings: () => void;
+  /** Todos os PDFs abertos, este inclusive. */
+  tabs: OpenTab[];
+  /** Ir para outro PDF ou fechar uma aba. Sair deste também salva e envia. */
+  onSwitch: (tab: OpenTab, lastSave: Promise<FlushResult | null>) => void;
+  onCloseTab: (id: string, lastSave?: Promise<FlushResult | null>) => void;
 };
 
 const narrowQuery = window.matchMedia('(max-width: 700px)');
@@ -76,7 +83,7 @@ function scrollToView(el: HTMLElement, view: ViewState, layout: Layout, sizes: {
   el.scrollLeft = (view.offsetX ?? 0) * layout.contentW;
 }
 
-export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
+export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwitch, onCloseTab }: Props) {
   const { store } = services;
   const settings = useSettings();
   const narrow = useNarrow();
@@ -368,11 +375,16 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     return () => window.clearTimeout(timer);
   }, [readOnly]);
 
-  const goBack = () => {
+  /** Antes de sair deste PDF: guarda o lugar, salva e envia. */
+  const leave = () => {
     activity.interrupt();
     void writeView();
-    onBack(saveAndUpload());
+    return saveAndUpload();
   };
+  const goBack = () => onBack(leave());
+  const switchTo = (tab: OpenTab) => onSwitch(tab, leave());
+  const closeTab = (id: string) => onCloseTab(id, id === entry.id ? leave() : undefined);
+  const here = tabs.find((t) => t.entry.id === entry.id);
   // A mão que escreve perto da borda também desliza: logo depois da caneta, não sai do PDF.
   useBackStep(() => activity.sinceWriting() > TAP_REST_MS && goBack());
 
@@ -412,12 +424,10 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
   );
 
   const pageCount = loaded?.sizes.length ?? 0;
-  const name = entry.name.replace(/\.pdf$/i, '');
 
   return (
     <div className={['reader', narrow && 'narrow', immersive && 'immersive'].filter(Boolean).join(' ')}>
       <ReaderTopBar
-        title={name}
         narrow={narrow}
         settings={settings}
         ink={loaded?.ink}
@@ -426,7 +436,10 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
         sync={services.sync}
         onBack={goBack}
         onMenu={setMenu}
-      />
+      >
+        <TabStrip tabs={tabs} currentId={entry.id} onSwitch={switchTo} onCloseTab={closeTab} />
+        {here && <OpenOther services={services} current={here} tabs={tabs} onSwitch={switchTo} onLibrary={goBack} />}
+      </ReaderTopBar>
 
       {gotoOpen && <GoToPage count={pageCount} current={currentPage} onGo={goToPage} onCancel={() => setGotoOpen(false)} />}
 
@@ -440,7 +453,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
               <p className="muted">{loadError}</p>
             </div>
           ) : !loaded ? (
-            <div className="center-message">
+            <div className="center-message opening">
               <div className="spinner" />
               <p className="muted">Abrindo…</p>
             </div>

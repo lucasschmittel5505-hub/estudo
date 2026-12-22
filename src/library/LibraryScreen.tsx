@@ -3,12 +3,12 @@
  * vista. Entrar numa pasta troca o conteúdo, não a tela.
  * Tudo aparece na hora com o que está guardado no aparelho e se atualiza por trás.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { AuthError } from '../auth/googleAuth';
 import type { LibraryEntry, LibraryRepository } from '../repo/libraryRepository';
 import type { Services } from '../services';
-import { updateSettings, useSettings, type Settings } from '../settings/settings';
+import { FOLDER_PALETTE, updateSettings, useSettings, type Settings } from '../settings/settings';
 import type { FileRef, PendingSave, RootFolder, ViewState } from '../storage/localStore';
 import { addFolderBack, removeFolder } from '../sync/folders';
 import type { OfflineFileState, OfflineLibrary, OfflineSnapshot } from '../sync/contracts';
@@ -58,9 +58,9 @@ function when(ms: number | string) {
   return `em ${shortDate.format(d).replace(' de ', ' ').replace('.', '')}`;
 }
 
-const bare = (name: string) => name.replace(/\.pdf$/i, '');
+export const bare = (name: string) => name.replace(/\.pdf$/i, '');
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+export const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
 
 const toRef = ({ entry: e, ctx }: Item): FileRef => ({
   id: e.id,
@@ -73,7 +73,7 @@ const toRef = ({ entry: e, ctx }: Item): FileRef => ({
   path: ctx.path,
 });
 
-const toItem = (f: FileRef): Item => ({
+export const toItem = (f: FileRef): Item => ({
   entry: { kind: 'pdf', id: f.id, name: f.name, parentId: f.parentId, modifiedTime: f.modifiedTime, size: f.size, thumbnailLink: f.thumbnailLink },
   ctx: { rootId: f.rootId, path: f.path ?? [] },
 });
@@ -516,12 +516,13 @@ function Region({ shelf, repo, root, only, openedAt, live, lastSyncAt, onFolder 
     <section className="region">
       <h2>
         <button className="region-name" {...hold} onClick={() => onFolder([root])}>
+          {shelf.settings.folderColors[id] && <FolderMark shelf={shelf} id={id} />}
           <span className="ellipsis">{root.name}</span>
           {shelf.kept.pinnedFolders.has(id) && <Mark state="ready" />}
           <Icon name="chevron-right" size={18} />
         </button>
       </h2>
-      {menu && <Menu anchor={menu} onClose={() => setMenu(null)} items={folderItems(shelf, [root])} label="Opções da pasta" />}
+      {menu && <FolderMenu shelf={shelf} trail={[root]} anchor={menu} onClose={() => setMenu(null)} />}
 
       {!shown && (live ? <div className="spinner" /> : <p className="empty-line">Ainda não há nada guardado desta pasta. Ela aparece quando o app conectar ao Google.</p>)}
       {shown && folders.length + pdfs.length === 0 && <p className="empty-line">Esta pasta não tem PDFs nem subpastas.</p>}
@@ -697,12 +698,12 @@ function FolderView({ shelf, repo, online, connected, trail, openedAt, onTrail, 
       )}
 
       {menu && (
-        <Menu
+        <FolderMenu
+          shelf={shelf}
+          trail={trail}
           anchor={menu}
           onClose={() => setMenu(null)}
-          label="Opções da pasta"
-          items={[
-            ...folderItems(shelf, trail),
+          more={[
             'divider',
             ...SORTS.map(([id, label]) => ({ label, icon: 'sort', checked: settings.librarySort === id, onSelect: () => updateSettings({ librarySort: id }) })),
             'divider',
@@ -743,6 +744,36 @@ function folderItems({ offline, kept, removeRoot }: ShelfContext, trail: Crumb[]
   else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFolder(here) });
   if (trail.length === 1) items.push('divider', { label: 'Tirar do app', icon: 'minus', danger: true, onSelect: () => removeRoot(here.id) });
   return items;
+}
+
+/** Desenho da pasta, na cor escolhida para ela. */
+function FolderMark({ shelf, id }: { shelf: ShelfContext; id: string }) {
+  const color = shelf.settings.folderColors[id];
+  return (
+    <span className={color ? 'folder-mark on' : 'folder-mark'} style={{ color }}>
+      <Icon name="folder" size={24} />
+    </span>
+  );
+}
+
+/** Opções da pasta, com as cores em cima. Tocar na cor atual a tira. */
+function FolderMenu({ shelf, trail, anchor, onClose, more = [] }: { shelf: ShelfContext; trail: Crumb[]; anchor: Anchor; onClose: () => void; more?: Items }) {
+  const { id } = trail[trail.length - 1];
+  const now = shelf.settings.folderColors[id];
+  const paint = (color: string) => {
+    updateSettings(({ folderColors: { [id]: old, ...rest } }) => ({ folderColors: old === color ? rest : { ...rest, [id]: color } }));
+    onClose();
+  };
+  return (
+    <Menu anchor={anchor} onClose={onClose} label="Opções da pasta" items={[...folderItems(shelf, trail), ...more]}>
+      <div className="folder-colors" role="group" aria-label="Cor da pasta">
+        {FOLDER_PALETTE.map(([color, name]) => (
+          <button key={color} className={now === color ? 'swatch on' : 'swatch'} style={{ '--swatch': color } as CSSProperties} onClick={() => paint(color)} aria-label={name} aria-pressed={now === color} />
+        ))}
+      </div>
+      <div className="menu-divider" />
+    </Menu>
+  );
 }
 
 /** Quantos itens cada pasta tem, pelas listas já guardadas no aparelho (nada é pedido ao Drive). */
@@ -786,7 +817,7 @@ function Folders({ shelf, trails, onOpen, columns }: { shelf: ShelfContext; trai
       {trails.map((trail) => (
         <FolderRow key={trail[trail.length - 1].id} shelf={shelf} trail={trail} onOpen={onOpen} onMenu={(anchor) => setMenu({ anchor, trail })} />
       ))}
-      {menu && <Menu anchor={menu.anchor} onClose={() => setMenu(null)} items={folderItems(shelf, menu.trail)} label="Opções da pasta" />}
+      {menu && <FolderMenu shelf={shelf} trail={menu.trail} anchor={menu.anchor} onClose={() => setMenu(null)} />}
     </ul>
   );
 }
@@ -799,6 +830,7 @@ function FolderRow({ shelf, trail, onOpen, onMenu }: FolderRowProps) {
   return (
     <li>
       <button className="folder-row" {...hold} onClick={() => onOpen(trail)}>
+        <FolderMark shelf={shelf} id={f.id} />
         <span className="folder-name">{f.name}</span>
         {shelf.kept.pinnedFolders.has(f.id) && <Mark state="ready" />}
         <span className="folder-count">{counts.get(f.id)}</span>

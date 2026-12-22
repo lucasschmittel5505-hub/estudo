@@ -37,6 +37,8 @@ export type Settings = {
   eraser: { mode: 'stroke' | 'area'; size: number; highlighterOnly: boolean };
   customColors: string[];
   toolbarDock: Dock;
+  /** Cor escolhida para cada pasta. */
+  folderColors: Record<string, string>;
   libraryView: 'grid' | 'list';
   librarySort: 'opened' | 'name' | 'modified';
 };
@@ -45,6 +47,12 @@ export const PALETTE = [
   '#000000', '#5f6368', '#9aa0a6', '#ffffff',
   '#1b5fd6', '#0b8a9c', '#1e8e3e', '#e0291f',
   '#f2700c', '#8b3fd9', '#d6246e', '#7a4a1f',
+];
+
+/** Cores das pastas: legíveis no claro e no escuro. */
+export const FOLDER_PALETTE: [string, string][] = [
+  ['#c4544a', 'Vermelho'], ['#cb7430', 'Laranja'], ['#ac8720', 'Ocre'], ['#4a9560', 'Verde'],
+  ['#358d96', 'Turquesa'], ['#4a7ec6', 'Azul'], ['#8b69b9', 'Roxo'], ['#bb5b89', 'Rosa'],
 ];
 
 export const HIGHLIGHTER_PALETTE = ['#ffe14d', '#8ff08f', '#8fd0ff', '#ff9fd2', '#ffb35c', '#c9a6ff'];
@@ -64,6 +72,7 @@ const DEFAULTS: Settings = {
   eraser: { mode: 'stroke', size: 9, highlighterOnly: false },
   customColors: [],
   toolbarDock: 'top',
+  folderColors: {},
   libraryView: 'grid',
   librarySort: 'opened',
 };

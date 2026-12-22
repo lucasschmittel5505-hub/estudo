@@ -4,7 +4,8 @@ O nome vem da folha de acanto, o ornamento mais conhecido de William Morris. A r
 
 - **Um só ornamento:** a inicial "A" com o ramo. Aparece no ícone, na tela de entrada e na biblioteca vazia. Na biblioteca em uso e no leitor não há ornamento.
 - **Desenho próprio:** `scripts/make-icons.mjs` gera os ícones e `src/ui/acanto.svg`. O iPad só troca o ícone ao reinstalar o app: se ele mudar, mude também o nome dos arquivos.
-- **Biblioteca** é uma superfície só: cada pasta escolhida é uma região com as subpastas já à vista, sem coluna lateral nem cartões. Recentes e Favoritos são botões no topo. **Capas** são a primeira página do PDF, ou uma folha de rosto com o título.
+- **Biblioteca** é uma superfície só: cada pasta escolhida é uma região com as subpastas já à vista, sem coluna lateral nem cartões. Recentes e Favoritos são botões no topo. Cada pasta pode ter uma cor, só no desenho dela. **Capas** são a primeira página do PDF, ou uma folha de rosto com o título.
+- **Abas**: na própria faixa do topo, sem segunda barra. A da frente é uma folha; as outras, só o nome. Com um PDF aberto, fica apenas o título. Só o PDF da frente ocupa memória.
 
 O nome antigo (Margem) continua nas chaves internas (`margem.settings.v2`) e em anotações já gravadas. Não troque: as preferências se perderiam.
 
