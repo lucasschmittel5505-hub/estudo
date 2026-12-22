@@ -1,8 +1,8 @@
 /**
- * Barra de ferramentas: caneta, marca-texto e borracha, e ao lado as cores e
- * espessuras da ferramenta escolhida. Tocar de novo na ferramenta abre as opções dela.
+ * Ferramentas: caneta, marca-texto e borracha, com as cores rápidas da ferramenta
+ * escolhida ao lado. Tocar de novo na ferramenta (ou na cor atual) abre as opções.
  */
-import { useState } from 'react';
+import { memo, useState, type CSSProperties } from 'react';
 
 import {
   ALL_TOOLS,
@@ -17,177 +17,158 @@ import {
 import { Icon } from '../ui/Icon';
 import { anchorOf, Popover, type Anchor } from '../ui/Popover';
 
-export function Toolbar({ settings }: { settings: Settings }) {
-  const [options, setOptions] = useState<{ tool: ToolId; anchor: Anchor } | null>(null);
-  const [palette, setPalette] = useState<Anchor | null>(null);
+const COLOR_NAMES: Record<string, string> = {
+  '#000000': 'Preto', '#5f6368': 'Cinza escuro', '#9aa0a6': 'Cinza', '#ffffff': 'Branco',
+  '#1b5fd6': 'Azul', '#0b8a9c': 'Turquesa', '#1e8e3e': 'Verde', '#e0291f': 'Vermelho',
+  '#f2700c': 'Laranja', '#8b3fd9': 'Roxo', '#d6246e': 'Rosa', '#7a4a1f': 'Marrom',
+  '#ffe14d': 'Amarelo claro', '#8ff08f': 'Verde claro', '#8fd0ff': 'Azul claro',
+  '#ff9fd2': 'Rosa claro', '#ffb35c': 'Laranja claro', '#c9a6ff': 'Lilás',
+};
+const colorName = (c: string) => COLOR_NAMES[c] ?? 'Cor escolhida por você';
+const WIDTH_NAMES = ['Fina', 'Média', 'Grossa'];
+
+const ERASER_MODES = [
+  ['stroke', 'Traço inteiro'],
+  ['area', 'Só onde passar'],
+] as const;
+
+export const Toolbar = memo(function Toolbar({ settings, narrow }: { settings: Settings; narrow?: boolean }) {
+  const [options, setOptions] = useState<Anchor | null>(null);
   const tool = settings.tool;
+  const preset = tool === 'eraser' ? null : settings.presets[tool];
 
   const pick = (t: ToolId, el: HTMLElement) => {
-    if (t === tool) setOptions({ tool: t, anchor: anchorOf(el) });
+    if (t === tool) setOptions(anchorOf(el));
     else updateSettings({ tool: t });
   };
 
-  const preset = tool === 'eraser' ? null : settings.presets[tool];
-
   return (
     <div className="toolbar" role="toolbar" aria-label="Ferramentas">
-      <div className="tool-group">
-        {ALL_TOOLS.map((t) => (
-          <button
-            key={t}
-            className={t === tool ? 'tool on' : 'tool'}
-            onClick={(e) => pick(t, e.currentTarget)}
-            aria-pressed={t === tool}
-            aria-label={TOOL_NAMES[t]}
-            title={TOOL_NAMES[t]}
-          >
-            <Icon name={t} size={21} />
+      {ALL_TOOLS.map((t) => (
+        <button
+          key={t}
+          className={t === tool ? 'tool on' : 'tool'}
+          onClick={(e) => pick(t, e.currentTarget)}
+          aria-pressed={t === tool}
+          aria-label={t === tool ? `${TOOL_NAMES[t]}, abrir opções` : TOOL_NAMES[t]}
+        >
+          <Icon name={t} size={24} />
+          {/* No iPhone não cabem as cores rápidas: a cor atual fica na própria ferramenta. */}
+          {narrow && t === tool && preset && <span className="tool-color" style={{ background: preset.color }} />}
+        </button>
+      ))}
+
+      {!narrow && (
+        <div className="quick">
+          {preset?.colors.slice(0, 4).map((c, i) => (
+            <Swatch
+              key={i}
+              color={c}
+              on={c === preset.color}
+              label={c === preset.color ? `${colorName(c)}, mais cores` : colorName(c)}
+              onClick={(el) => {
+                if (c === preset.color) setOptions(anchorOf(el));
+                else if (tool !== 'eraser') updatePreset(tool, { color: c });
+              }}
+            />
+          ))}
+          {tool === 'eraser' && (
+            <button className="quick-text" onClick={(e) => setOptions(anchorOf(e.currentTarget))}>
+              {settings.eraser.highlighterOnly ? 'Só grifos' : settings.eraser.mode === 'stroke' ? 'Traço inteiro' : 'Só onde passar'}
+              <Icon name="chevron-down" size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {options && (
+        <Popover anchor={options} onClose={() => setOptions(null)} className="options" label={`Opções: ${TOOL_NAMES[tool]}`}>
+          {tool === 'eraser' ? <EraserOptions settings={settings} /> : <InkOptions tool={tool} settings={settings} />}
+        </Popover>
+      )}
+    </div>
+  );
+});
+
+function EraserOptions({ settings }: { settings: Settings }) {
+  const e = settings.eraser;
+  const set = (patch: Partial<Settings['eraser']>) => updateSettings({ eraser: { ...e, ...patch } });
+  return (
+    <>
+      <div className="segmented" role="radiogroup" aria-label="O que a borracha apaga">
+        {ERASER_MODES.map(([mode, label]) => (
+          <button key={mode} role="radio" aria-checked={e.mode === mode} onClick={() => set({ mode })}>
+            {label}
           </button>
         ))}
       </div>
-
-      <span className="tool-sep" aria-hidden />
-
-      <div className="tool-style">
-        {preset && tool !== 'eraser' && (
-          <>
-            {preset.colors.map((c, i) => (
-              <button
-                key={i}
-                className={c === preset.color ? 'swatch on' : 'swatch'}
-                style={{ '--swatch': c } as React.CSSProperties}
-                onClick={(e) => {
-                  if (c === preset.color) setPalette(anchorOf(e.currentTarget));
-                  else updatePreset(tool, { color: c });
-                }}
-                aria-label={c === preset.color ? 'Mais cores' : `Cor ${i + 1}`}
-              />
-            ))}
-            {tool === 'pen' && (
-              <>
-                <span className="tool-sep thin" aria-hidden />
-                {preset.widths.map((w) => (
-                  <button
-                    key={w}
-                    className={w === preset.width ? 'width-dot on' : 'width-dot'}
-                    onClick={() => updatePreset('pen', { width: w })}
-                    aria-label={`Espessura ${w}`}
-                  >
-                    <span style={{ width: 3 + w * 3, height: 3 + w * 3 }} />
-                  </button>
-                ))}
-              </>
-            )}
-          </>
-        )}
-        {tool === 'eraser' && (
-          <button className="chip" onClick={(e) => setOptions({ tool: 'eraser', anchor: anchorOf(e.currentTarget) })}>
-            {settings.eraser.mode === 'stroke' ? 'Traço inteiro' : 'Por área'}
-            {settings.eraser.highlighterOnly ? ', só grifos' : ''}
-            <Icon name="chevron-down" size={14} />
-          </button>
-        )}
-      </div>
-
-      {options && (
-        <Popover anchor={options.anchor} onClose={() => setOptions(null)} label={`Opções: ${TOOL_NAMES[options.tool]}`}>
-          <ToolOptions tool={options.tool} settings={settings} />
-        </Popover>
-      )}
-      {palette && tool !== 'eraser' && (
-        <Popover anchor={palette} onClose={() => setPalette(null)} label="Cores">
-          <ColorPicker tool={tool} settings={settings} onDone={() => setPalette(null)} />
-        </Popover>
-      )}
-    </div>
+      <label className="option-row">
+        Apagar só grifos
+        <input type="checkbox" className="switch" checked={e.highlighterOnly} onChange={(ev) => set({ highlighterOnly: ev.target.checked })} />
+      </label>
+      <label className="option-row">
+        Tamanho
+        <input type="range" min={4} max={30} value={e.size} onChange={(ev) => set({ size: Number(ev.target.value) })} />
+      </label>
+    </>
   );
 }
 
-function ToolOptions({ tool, settings }: { tool: ToolId; settings: Settings }) {
-  if (tool === 'eraser') {
-    const e = settings.eraser;
-    const set = (patch: Partial<Settings['eraser']>) => updateSettings({ eraser: { ...e, ...patch } });
-    return (
-      <div className="options">
-        <div className="segmented" role="radiogroup" aria-label="Como apagar">
-          <button className={e.mode === 'stroke' ? 'on' : ''} onClick={() => set({ mode: 'stroke' })} role="radio" aria-checked={e.mode === 'stroke'}>
-            Traço inteiro
-          </button>
-          <button className={e.mode === 'area' ? 'on' : ''} onClick={() => set({ mode: 'area' })} role="radio" aria-checked={e.mode === 'area'}>
-            Por área
-          </button>
-        </div>
-        <label className="option-row">
-          <span>Só marca-texto</span>
-          <input type="checkbox" className="switch" checked={e.highlighterOnly} onChange={(ev) => set({ highlighterOnly: ev.target.checked })} />
-        </label>
-        <label className="option-row column">
-          <span>Tamanho</span>
-          <input type="range" min={4} max={30} value={e.size} onChange={(ev) => set({ size: Number(ev.target.value) })} />
-        </label>
-      </div>
-    );
-  }
-  if (tool === 'pen') {
-    return (
-      <div className="options">
-        <label className="option-row">
-          <span>Rabiscar por cima apaga</span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={settings.scribbleErase}
-            onChange={(ev) => updateSettings({ scribbleErase: ev.target.checked })}
-          />
-        </label>
-        <ColorPicker tool="pen" settings={settings} />
-      </div>
-    );
-  }
-  return (
-    <div className="options">
-      <p className="hint">Arraste sobre o texto para grifar. Em páginas escaneadas, o grifo vira uma faixa reta.</p>
-      <ColorPicker tool="highlighter" settings={settings} />
-    </div>
-  );
-}
-
-function ColorPicker({ tool, settings, onDone }: { tool: 'pen' | 'highlighter'; settings: Settings; onDone?: () => void }) {
+function InkOptions({ tool, settings }: { tool: 'pen' | 'highlighter'; settings: Settings }) {
   const preset = settings.presets[tool];
   const colors = tool === 'pen' ? [...PALETTE, ...settings.customColors] : HIGHLIGHTER_PALETTE;
+
   const choose = (c: string) => {
     // A cor escolhida entra no lugar da cor rápida atual.
     const i = preset.colors.indexOf(preset.color);
     const quick = [...preset.colors];
     if (!quick.includes(c)) quick[i < 0 ? 0 : i] = c;
     updatePreset(tool, { color: c, colors: quick });
-    onDone?.();
   };
+
   return (
-    <div className="palette">
-      {colors.map((c) => (
-        <button
-          key={c}
-          className={c === preset.color ? 'swatch on' : 'swatch'}
-          style={{ '--swatch': c } as React.CSSProperties}
-          onClick={() => choose(c)}
-          aria-label={`Cor ${c}`}
-        />
-      ))}
-      {tool === 'pen' && (
-        <label className="swatch custom" aria-label="Outra cor">
-          <input
-            type="color"
-            value={preset.color}
-            onChange={(e) => {
-              const c = e.target.value;
-              updateSettings((s) => ({ customColors: [...s.customColors.filter((x) => x !== c), c].slice(-6) }));
-              choose(c);
-            }}
-          />
-          <Icon name="plus" size={14} />
-        </label>
+    <>
+      {preset.widths.length > 0 && (
+        <div className="segmented" role="radiogroup" aria-label="Espessura">
+          {preset.widths.map((w, i) => (
+            <button key={w} role="radio" aria-checked={w === preset.width} aria-label={WIDTH_NAMES[i] ?? `Espessura ${w}`} onClick={() => updatePreset(tool, { width: w })}>
+              <span className="width-line" style={{ height: 1 + w * 2.4 }} />
+            </button>
+          ))}
+        </div>
       )}
-    </div>
+      <div className="palette">
+        {colors.map((c) => (
+          <Swatch key={c} color={c} on={c === preset.color} label={colorName(c)} onClick={() => choose(c)} />
+        ))}
+        {tool === 'pen' && (
+          <label className="swatch more">
+            <Icon name="plus" size={18} />
+            <input
+              type="color"
+              aria-label="Escolher outra cor"
+              value={preset.color}
+              onChange={(e) => {
+                const c = e.target.value;
+                updateSettings((s) => ({ customColors: [...s.customColors.filter((x) => x !== c), c].slice(-6) }));
+                choose(c);
+              }}
+            />
+          </label>
+        )}
+      </div>
+    </>
+  );
+}
+
+function Swatch({ color, on, label, onClick }: { color: string; on: boolean; label: string; onClick: (el: HTMLElement) => void }) {
+  return (
+    <button
+      className={on ? 'swatch on' : 'swatch'}
+      style={{ '--swatch': color } as CSSProperties}
+      onClick={(e) => onClick(e.currentTarget)}
+      aria-label={label}
+      aria-pressed={on}
+    />
   );
 }

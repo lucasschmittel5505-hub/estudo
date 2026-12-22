@@ -5,7 +5,7 @@ import { HttpDriveClient } from '../drive/driveClient';
 import { ScopeGuard } from '../repo/scopeGuard';
 import { LocalStore } from '../storage/localStore';
 import { FakeDrive } from '../test/fakeDrive';
-import { makeInk, makePdf, uniqueDbName } from '../test/fixtures';
+import { directEngine, makeInk, makePdf, uniqueDbName } from '../test/fixtures';
 import { PDFDocument } from 'pdf-lib';
 import { conflictName, SaveService, type SaveTarget } from './saveService';
 
@@ -24,7 +24,7 @@ beforeEach(async () => {
   const meta = drive.addPdf('pdf1', 'Cardio.pdf', 'raiz', await makePdf(2));
   await store.setRoots([{ id: 'raiz', name: 'Medicina' }]);
   const guard = new ScopeGuard(drive, async () => (await store.getRoots()).map((r) => r.id));
-  service = new SaveService(drive, store, guard);
+  service = new SaveService(drive, store, guard, directEngine);
   target = { fileId: 'pdf1', name: 'Cardio.pdf', parentId: 'raiz', baseModifiedTime: meta.modifiedTime, pageCount: 2 };
 });
 

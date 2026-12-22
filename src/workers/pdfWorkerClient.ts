@@ -9,9 +9,21 @@ export type WorkerResponse =
   | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array; pageCount?: number }
   | { id: number; ok: false; error: string; errorName: string };
 
+/** Sem resposta neste tempo, o worker é dado como travado e recriado. */
+const TIMEOUT_MS = 120_000;
+
 let worker: Worker | null = null;
 let nextId = 1;
-const waiting = new Map<number, { resolve: (r: WorkerResponse) => void }>();
+const waiting = new Map<number, { resolve: (r: WorkerResponse) => void; reject: (e: Error) => void }>();
+
+/** O worker caiu ou travou: avisa quem esperava e deixa o próximo pedido criar outro. */
+function discard(reason: string) {
+  worker?.terminate();
+  worker = null;
+  const all = [...waiting.values()];
+  waiting.clear();
+  for (const w of all) w.reject(new Error(reason));
+}
 
 function getWorker(): Worker {
   if (!worker) {
@@ -20,36 +32,47 @@ function getWorker(): Worker {
       waiting.get(e.data.id)?.resolve(e.data);
       waiting.delete(e.data.id);
     };
+    const crashed = () => discard('A leitura do PDF falhou no meio. O app tenta de novo.');
+    worker.onerror = crashed;
+    worker.onmessageerror = crashed;
   }
   return worker;
 }
 
 type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
 
-function call(req: NoId<WorkerRequest>): Promise<WorkerResponse> {
+async function call(req: NoId<WorkerRequest>): Promise<Extract<WorkerResponse, { ok: true }>> {
   const id = nextId++;
-  return new Promise((resolve) => {
-    waiting.set(id, { resolve });
-    getWorker().postMessage({ ...req, id });
-  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = () => {
+    // Com o app em segundo plano o worker também para: isso não é travamento.
+    if (document.visibilityState === 'hidden') timer = setTimeout(watchdog, TIMEOUT_MS);
+    else discard('A leitura do PDF demorou demais. O app tenta de novo.');
+  };
+  try {
+    const res = await new Promise<WorkerResponse>((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      timer = setTimeout(watchdog, TIMEOUT_MS);
+      // Os bytes são entregues ao worker (sem cópia): quem chamou não pode mais usá-los.
+      getWorker().postMessage({ ...req, id }, [req.bytes.buffer]);
+    });
+    if (res.ok) return res;
+    const err = new Error(res.error);
+    err.name = res.errorName;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    waiting.delete(id);
+  }
 }
 
-function fail(res: Extract<WorkerResponse, { ok: false }>): never {
-  const err = new Error(res.error);
-  err.name = res.errorName;
-  throw err;
-}
-
-/** Lê as anotações do app num PDF (manda uma cópia dos bytes para o worker). */
+/** Lê as anotações de um PDF fora da tela principal. Consome os bytes. */
 export async function extractInWorker(bytes: Uint8Array): Promise<ExtractedAnnotation[]> {
-  const res = await call({ type: 'extract', bytes: bytes.slice() });
-  if (!res.ok) fail(res);
-  return res.extracted ?? [];
+  return (await call({ type: 'extract', bytes })).extracted ?? [];
 }
 
-/** Aplica as mudanças num PDF fora da tela principal. */
+/** Aplica as mudanças num PDF fora da tela principal. Consome os bytes. */
 export async function applyInWorker(bytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]) {
-  const res = await call({ type: 'apply', bytes: bytes.slice(), upserts, deletes });
-  if (!res.ok) fail(res);
+  const res = await call({ type: 'apply', bytes, upserts, deletes });
   return { bytes: res.bytes!, pageCount: res.pageCount! };
 }

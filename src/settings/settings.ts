@@ -21,6 +21,8 @@ export type Settings = {
   twoFingerUndo: boolean;
   threeFingerRedo: boolean;
   fingerDraws: boolean;
+  /** Parar a caneta no fim do traço deixa a linha reta. */
+  holdToStraighten: boolean;
   /** Mostra quadros por segundo no editor (diagnóstico). */
   showStats: boolean;
   tool: ToolId;
@@ -44,6 +46,7 @@ const DEFAULTS: Settings = {
   twoFingerUndo: true,
   threeFingerRedo: true,
   fingerDraws: false,
+  holdToStraighten: true,
   showStats: false,
   tool: 'pen',
   presets: {

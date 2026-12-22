@@ -6,9 +6,8 @@ import {
   hitByScribble,
   hitTest,
   isScribble,
-  recognizeShape,
-  selectWithLasso,
-  snapHighlight,
+  isNearlyStraight,
+  snapLine,
 } from './geometry';
 import type { Pt } from './model';
 
@@ -36,20 +35,6 @@ describe('borracha', () => {
   });
 });
 
-describe('laço', () => {
-  it('seleciona o que está dentro do contorno', () => {
-    const inside = makeInk(0, { points: line(10, 40, 20) });
-    const outside = makeInk(0, { points: line(200, 240, 20) });
-    const lasso: Pt[] = [
-      { x: 0, y: 0 },
-      { x: 60, y: 0 },
-      { x: 60, y: 40 },
-      { x: 0, y: 40 },
-    ];
-    expect(selectWithLasso([inside, outside], lasso)).toEqual([inside.id]);
-  });
-});
-
 describe('apagar riscando', () => {
   const zigzag = (n = 14): Pt[] => Array.from({ length: n * 4 }, (_, i) => ({ x: (i % 8 < 4 ? i % 4 : 4 - (i % 4)) * 10, y: 50 + i * 0.3 }));
 
@@ -72,57 +57,28 @@ describe('apagar riscando', () => {
   });
 });
 
-describe('segurar para virar forma', () => {
-  it('traço aberto vira linha reta', () => {
-    const r = recognizeShape([{ x: 0, y: 0 }, { x: 30, y: 5 }, { x: 60, y: -3 }, { x: 100, y: 2 }]);
-    expect(r).toEqual({ shape: 'line', points: [{ x: 0, y: 0 }, { x: 100, y: 2 }] });
+describe('segurar endireita', () => {
+  const shaky = (n: number, len: number, amp: number) => Array.from({ length: n }, (_, i) => ({ x: (len * i) / (n - 1), y: Math.sin(i / 2) * amp }));
+
+  it('risco comprido e tremido é uma reta', () => {
+    expect(isNearlyStraight(shaky(60, 200, 3), 40)).toBe(true);
   });
 
-  it('quadrado à mão vira retângulo', () => {
-    const square: Pt[] = [
-      ...line(0, 100, 0),
-      ...line(0, 100, 0).map((p) => ({ x: 100, y: p.x })),
-      ...line(100, 0, 100),
-      ...line(100, 0, 0).map((p) => ({ x: 0, y: p.x })),
-    ];
-    expect(recognizeShape(square)?.shape).toBe('rect');
+  it('a caneta tremendo parada no fim não atrapalha', () => {
+    const rest = Array.from({ length: 20 }, (_, i) => ({ x: 200 + (i % 2), y: i % 3 }));
+    expect(isNearlyStraight([...shaky(60, 200, 2), ...rest], 40)).toBe(true);
   });
 
-  it('círculo à mão vira elipse', () => {
-    const circle = Array.from({ length: 60 }, (_, i) => ({ x: 50 * Math.cos((i / 59) * Math.PI * 2), y: 50 * Math.sin((i / 59) * Math.PI * 2) }));
-    expect(recognizeShape(circle)?.shape).toBe('ellipse');
+  it('letra, arco e risco curto não são', () => {
+    expect(isNearlyStraight(shaky(20, 15, 0), 40)).toBe(false);
+    expect(isNearlyStraight(shaky(60, 100, 15), 40)).toBe(false);
+    const arc = Array.from({ length: 40 }, (_, i) => ({ x: 60 * Math.cos((i / 39) * Math.PI), y: 60 * Math.sin((i / 39) * Math.PI) }));
+    expect(isNearlyStraight(arc, 40)).toBe(false);
   });
 
-  it('triângulo à mão vira triângulo', () => {
-    const tri: Pt[] = [
-      ...line(0, 100, 0),
-      ...Array.from({ length: 20 }, (_, i) => ({ x: 100 - i * 2.5, y: i * 4.3 })),
-      ...Array.from({ length: 20 }, (_, i) => ({ x: 50 - i * 2.5, y: 86 - i * 4.3 })),
-    ];
-    expect(recognizeShape(tri)?.shape).toBe('triangle');
-  });
-});
-
-describe('marca-texto que gruda no texto', () => {
-  const lines = [
-    { x0: 50, x1: 400, y0: 700, y1: 712 },
-    { x0: 50, x1: 300, y0: 684, y1: 696 },
-  ];
-
-  it('traço torto sobre a linha vira faixa reta na altura da linha', () => {
-    const stroke = [{ x: 80, y: 703 }, { x: 150, y: 708 }, { x: 220, y: 705 }];
-    const snapped = snapHighlight(stroke, lines)!;
-    expect(snapped.points[0].y).toBe(706);
-    expect(snapped.points[1].y).toBe(706);
-    expect(snapped.width).toBeCloseTo(13.2);
-  });
-
-  it('não passa do fim do texto', () => {
-    const snapped = snapHighlight([{ x: 200, y: 690 }, { x: 500, y: 690 }], lines)!;
-    expect(snapped.points[1].x).toBe(300);
-  });
-
-  it('longe de qualquer texto, fica como foi desenhado', () => {
-    expect(snapHighlight([{ x: 80, y: 500 }, { x: 200, y: 500 }], lines)).toBeNull();
+  it('encaixa na horizontal e na vertical até 4 graus', () => {
+    expect(snapLine({ x: 0, y: 0 }, { x: 100, y: 6 })).toEqual({ x: 100, y: 0 });
+    expect(snapLine({ x: 0, y: 0 }, { x: -5, y: 100 })).toEqual({ x: 0, y: 100 });
+    expect(snapLine({ x: 0, y: 0 }, { x: 100, y: 12 })).toEqual({ x: 100, y: 12 });
   });
 });

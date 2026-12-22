@@ -2,11 +2,10 @@
  * Armazenamento no próprio aparelho (IndexedDB): pastas escolhidas, posição de
  * leitura, PDFs recentes e alterações ainda não enviadas ao Drive.
  */
-import { openDB, type IDBPDatabase } from 'idb';
+import { openDB, type IDBPDatabase, type IDBPTransaction } from 'idb';
 
 import type { Annotation } from '../annotations/model';
 import type { DeleteRef } from '../annotations/pdfAnnotations';
-import { RECENT_CACHE_LIMIT } from '../config';
 
 export type RootFolder = { id: string; name: string };
 
@@ -39,7 +38,24 @@ export type FileRef = {
 /** Cor e ícone escolhidos para uma pasta (só no app). */
 export type FolderStyle = { color: string; icon: string };
 
-export type CachedFile = { fileId: string; modifiedTime: string; bytes: Uint8Array; lastOpened: number };
+/** Dados de um PDF guardado no aparelho, separados dos bytes (que são pesados). */
+export type FileMeta = {
+  fileId: string;
+  modifiedTime: string;
+  size: number;
+  lastOpened: number;
+  name?: string;
+  parentId?: string;
+  /** Tamanho de cada página, para abrir PDFs longos na hora. */
+  pageSizes?: { width: number; height: number }[];
+};
+
+export type CachedFile = FileMeta & { bytes: Uint8Array };
+
+export type NewCachedFile = Pick<CachedFile, 'fileId' | 'modifiedTime' | 'bytes'> & Partial<Pick<FileMeta, 'name' | 'parentId' | 'pageSizes'>>;
+
+/** Capa do PDF, guardada pequena no aparelho. */
+export type Thumb = { fileId: string; blob: Blob };
 
 export type PendingStatus = 'draft' | 'uploading' | 'error';
 
@@ -60,6 +76,11 @@ export type PendingSave = {
   upserts: Annotation[];
   /** Anotações apagadas. */
   deletes: DeleteRef[];
+  /**
+   * Ids que já foram enviados alguma vez sem confirmação. Podem estar ou não no Drive:
+   * enquanto não houver um envio confirmado, vão sempre junto (como mudança ou exclusão).
+   */
+  attempted?: string[];
   /** Sobe a cada mudança; se mudou durante um envio, a cópia local continua. */
   revision: number;
   status: PendingStatus;
@@ -68,122 +89,343 @@ export type PendingSave = {
 };
 
 const DB_NAME = 'estudo';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
-export class LocalStore {
-  private constructor(private db: IDBPDatabase) {}
+/** O que mudou no armazenamento: envios pendentes ou PDFs guardados. */
+export type StoreTopic = 'pending' | 'files';
 
-  static async open(name = DB_NAME): Promise<LocalStore> {
-    const db = await openDB(name, DB_VERSION, {
-      upgrade(db) {
+const isQuota = (err: unknown) => err instanceof Error && /quota/i.test(`${err.name} ${err.message}`);
+/** O Safari às vezes derruba a conexão com o banco quando o app fica em segundo plano. */
+const isConnectionLost = (err: unknown) =>
+  err instanceof Error && (err.name === 'InvalidStateError' || /connection|database server/i.test(err.message));
+
+function openDatabase(name: string) {
+  return openDB(name, DB_VERSION, {
+    async upgrade(db, oldVersion, _newVersion, tx) {
+      if (oldVersion < 1) {
         db.createObjectStore('kv');
         db.createObjectStore('view');
         db.createObjectStore('files', { keyPath: 'fileId' });
         db.createObjectStore('pending', { keyPath: 'fileId' });
-      },
-    });
-    return new LocalStore(db);
+      }
+      if (oldVersion < 2) {
+        const meta = db.createObjectStore('fileMeta', { keyPath: 'fileId' });
+        db.createObjectStore('lists');
+        db.createObjectStore('parents');
+        db.createObjectStore('thumbs', { keyPath: 'fileId' });
+        // Os PDFs já guardados ficam onde estão; só os dados deles são copiados (um por vez).
+        let cursor = await tx.objectStore('files').openCursor();
+        while (cursor) {
+          const { fileId, modifiedTime, bytes, lastOpened } = cursor.value as CachedFile;
+          await meta.put({ fileId, modifiedTime, lastOpened: lastOpened ?? 0, size: bytes.byteLength } satisfies FileMeta);
+          cursor = await cursor.continue();
+        }
+      }
+    },
+  });
+}
+
+export class LocalStore {
+  private listeners = new Set<(topic: StoreTopic) => void>();
+  /** Libera espaço (descarta PDFs menos usados) quando o aparelho enche. Devolve se liberou algo. */
+  makeRoom: (() => Promise<boolean>) | null = null;
+
+  private constructor(
+    private name: string,
+    private db: IDBPDatabase,
+  ) {}
+
+  static async open(name = DB_NAME): Promise<LocalStore> {
+    return new LocalStore(name, await openDatabase(name));
   }
 
   close() {
     this.db.close();
   }
 
-  async getRoots(): Promise<RootFolder[]> {
-    return ((await this.db.get('kv', 'roots')) as RootFolder[] | undefined) ?? [];
+  onChange(fn: (topic: StoreTopic) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
   }
 
-  async setRoots(roots: RootFolder[]): Promise<void> {
-    await this.db.put('kv', roots, 'roots');
+  private emit(topic: StoreTopic) {
+    this.listeners.forEach((fn) => fn(topic));
   }
 
-  async getSetting<T>(key: string, fallback: T): Promise<T> {
-    return ((await this.db.get('kv', `setting:${key}`)) as T | undefined) ?? fallback;
-  }
-
-  async setSetting<T>(key: string, value: T): Promise<void> {
-    await this.db.put('kv', value, `setting:${key}`);
-  }
-
-  async getView(fileId: string): Promise<ViewState | undefined> {
-    return (await this.db.get('view', fileId)) as ViewState | undefined;
-  }
-
-  async setView(fileId: string, view: ViewState): Promise<void> {
-    await this.db.put('view', view, fileId);
-  }
-
-  async getCachedFile(fileId: string): Promise<CachedFile | undefined> {
-    return (await this.db.get('files', fileId)) as CachedFile | undefined;
-  }
-
-  /** Guarda um PDF recente; mantém só os últimos RECENT_CACHE_LIMIT (sem apagar os que têm envio pendente). */
-  async putCachedFile(file: Omit<CachedFile, 'lastOpened'>): Promise<void> {
-    await this.db.put('files', { ...file, lastOpened: Date.now() });
-    const all = (await this.db.getAll('files')) as CachedFile[];
-    if (all.length <= RECENT_CACHE_LIMIT) return;
-    const pendingIds = new Set((await this.listPending()).map((p) => p.fileId));
-    const removable = all
-      .filter((f) => !pendingIds.has(f.fileId))
-      .sort((a, b) => a.lastOpened - b.lastOpened);
-    for (const f of removable.slice(0, all.length - RECENT_CACHE_LIMIT)) {
-      await this.db.delete('files', f.fileId);
+  /**
+   * Executa no banco; se a conexão tiver caído, reabre e tenta de novo; se faltar
+   * espaço, libera cópias descartáveis e tenta de novo.
+   */
+  private async run<T>(fn: (db: IDBPDatabase) => Promise<T>): Promise<T> {
+    try {
+      return await fn(this.db);
+    } catch (err) {
+      if (isConnectionLost(err)) this.db = await openDatabase(this.name);
+      else if (!isQuota(err) || !(await this.makeRoom?.())) throw err;
+      return fn(this.db);
     }
   }
 
+  async getRoots(): Promise<RootFolder[]> {
+    return ((await this.run((db) => db.get('kv', 'roots'))) as RootFolder[] | undefined) ?? [];
+  }
+
+  async setRoots(roots: RootFolder[]): Promise<void> {
+    await this.run((db) => db.put('kv', roots, 'roots'));
+  }
+
+  async getSetting<T>(key: string, fallback: T): Promise<T> {
+    return ((await this.run((db) => db.get('kv', `setting:${key}`))) as T | undefined) ?? fallback;
+  }
+
+  async setSetting<T>(key: string, value: T): Promise<void> {
+    await this.run((db) => db.put('kv', value, `setting:${key}`));
+  }
+
+  async getView(fileId: string): Promise<ViewState | undefined> {
+    return (await this.run((db) => db.get('view', fileId))) as ViewState | undefined;
+  }
+
+  async setView(fileId: string, view: ViewState): Promise<void> {
+    await this.run((db) => db.put('view', view, fileId));
+  }
+
+  // ----- PDFs guardados no aparelho -----
+
+  getFileMeta(fileId: string): Promise<FileMeta | undefined> {
+    return this.run((db) => db.get('fileMeta', fileId) as Promise<FileMeta | undefined>);
+  }
+
+  listFileMeta(): Promise<FileMeta[]> {
+    return this.run((db) => db.getAll('fileMeta') as Promise<FileMeta[]>);
+  }
+
+  getCachedFile(fileId: string): Promise<CachedFile | undefined> {
+    return this.readForOpen(fileId).then((r) => r.file);
+  }
+
+  /** O PDF guardado e as mudanças não enviadas, lidos no mesmo instante. */
+  readForOpen(fileId: string): Promise<{ file?: CachedFile; pending?: PendingSave }> {
+    return this.run(async (db) => {
+      const tx = db.transaction(['files', 'fileMeta', 'pending']);
+      const [data, meta, pending] = await Promise.all([
+        tx.objectStore('files').get(fileId) as Promise<{ bytes: Uint8Array } | undefined>,
+        tx.objectStore('fileMeta').get(fileId) as Promise<FileMeta | undefined>,
+        tx.objectStore('pending').get(fileId) as Promise<PendingSave | OldPending | undefined>,
+      ]);
+      return { file: data && meta ? { ...meta, bytes: data.bytes } : undefined, pending: migratePending(pending) };
+    });
+  }
+
+  /** Guarda um PDF. Com keepPages, os tamanhos das páginas já conhecidos continuam valendo. */
+  async putCachedFile(file: NewCachedFile, keepPages = false): Promise<void> {
+    await this.writeFile(file, keepPages, ['files', 'fileMeta'], () => undefined);
+    this.emit('files');
+  }
+
+  private writeFile(
+    file: NewCachedFile,
+    keepPages: boolean,
+    stores: string[],
+    also: (tx: IDBPTransaction<unknown, string[], 'readwrite'>) => unknown,
+  ): Promise<void> {
+    return this.run(async (db) => {
+      const tx = db.transaction(stores, 'readwrite');
+      const work = async () => {
+        const old = (await tx.objectStore('fileMeta').get(file.fileId)) as FileMeta | undefined;
+        const { fileId, modifiedTime, bytes } = file;
+        const meta: FileMeta = {
+          fileId,
+          modifiedTime,
+          size: bytes.byteLength,
+          lastOpened: old?.lastOpened ?? Date.now(),
+          name: file.name ?? old?.name,
+          parentId: file.parentId ?? old?.parentId,
+          pageSizes: file.pageSizes ?? (keepPages || old?.modifiedTime === modifiedTime ? old?.pageSizes : undefined),
+        };
+        await Promise.all([
+          tx.objectStore('fileMeta').put(meta),
+          tx.objectStore('files').put({ fileId, modifiedTime, bytes }),
+          also(tx),
+        ]);
+      };
+      await Promise.all([work(), tx.done]);
+    });
+  }
+
+  /** Atualiza só os dados do PDF guardado (nunca regrava os bytes). */
+  async patchFileMeta(fileId: string, patch: Partial<Omit<FileMeta, 'fileId'>>): Promise<void> {
+    await this.run(async (db) => {
+      const tx = db.transaction('fileMeta', 'readwrite');
+      const old = (await tx.store.get(fileId)) as FileMeta | undefined;
+      await Promise.all([old && tx.store.put({ ...old, ...patch }), tx.done]);
+    });
+  }
+
+  async deleteCached(fileIds: string[]): Promise<void> {
+    if (!fileIds.length) return;
+    await this.run(async (db) => {
+      const tx = db.transaction(['files', 'fileMeta'], 'readwrite');
+      await Promise.all([
+        ...fileIds.flatMap((id) => [tx.objectStore('files').delete(id), tx.objectStore('fileMeta').delete(id)]),
+        tx.done,
+      ]);
+    });
+    this.emit('files');
+  }
+
+  // ----- Mudanças ainda não enviadas -----
+
   async getPending(fileId: string): Promise<PendingSave | undefined> {
-    return migratePending((await this.db.get('pending', fileId)) as PendingSave | OldPending | undefined);
+    return migratePending(await this.run((db) => db.get('pending', fileId) as Promise<PendingSave | OldPending | undefined>));
   }
 
-  async putPending(save: PendingSave): Promise<void> {
-    await this.db.put('pending', save);
+  /**
+   * Lê e regrava o pendente numa transação só, para duas gravações ao mesmo tempo não
+   * se atropelarem. fn devolve o novo (undefined apaga; o mesmo objeto não muda nada).
+   */
+  async updatePending(fileId: string, fn: (current: PendingSave | undefined) => PendingSave | undefined): Promise<PendingSave | undefined> {
+    const after = await this.run(async (db) => {
+      const tx = db.transaction('pending', 'readwrite');
+      const work = async () => {
+        const before = migratePending((await tx.store.get(fileId)) as PendingSave | OldPending | undefined);
+        const next = fn(before);
+        if (next === before) return next;
+        if (next) await tx.store.put(next);
+        else await tx.store.delete(fileId);
+        return next;
+      };
+      const [result] = await Promise.all([work(), tx.done]);
+      return result;
+    });
+    this.emit('pending');
+    return after;
   }
 
-  async deletePending(fileId: string): Promise<void> {
-    await this.db.delete('pending', fileId);
+  /**
+   * Conclui um envio: numa transação só, guarda a versão nova do PDF e atualiza o
+   * pendente. Se não houver espaço para o PDF, o pendente é atualizado mesmo assim.
+   */
+  async finishUpload(file: NewCachedFile, fn: (current: PendingSave | undefined) => PendingSave | undefined): Promise<void> {
+    try {
+      await this.writeFile(file, true, ['files', 'fileMeta', 'pending'], async (tx) => {
+        const store = tx.objectStore('pending');
+        const before = migratePending((await store.get(file.fileId)) as PendingSave | OldPending | undefined);
+        const next = fn(before);
+        if (next === before) return;
+        await (next ? store.put(next) : store.delete(file.fileId));
+      });
+      this.emit('pending');
+      this.emit('files');
+    } catch (err) {
+      console.warn('PDF enviado, mas não guardado no aparelho', err);
+      await this.updatePending(file.fileId, fn);
+    }
+  }
+
+  /** Passa o pendente para outro arquivo (cópia de conflito), numa transação só. */
+  async movePending(fromId: string, fn: (current: PendingSave) => PendingSave | undefined): Promise<void> {
+    await this.run(async (db) => {
+      const tx = db.transaction('pending', 'readwrite');
+      const work = async () => {
+        const before = migratePending((await tx.store.get(fromId)) as PendingSave | OldPending | undefined);
+        if (!before) return;
+        const next = fn(before);
+        await Promise.all([tx.store.delete(fromId), next && tx.store.put(next)]);
+      };
+      await Promise.all([work(), tx.done]);
+    });
+    this.emit('pending');
   }
 
   async listPending(): Promise<PendingSave[]> {
-    return ((await this.db.getAll('pending')) as (PendingSave | OldPending)[]).map((p) => migratePending(p)!);
+    return ((await this.run((db) => db.getAll('pending'))) as (PendingSave | OldPending)[]).map((p) => migratePending(p)!);
+  }
+
+  /** Só os ids (não carrega os traços). */
+  pendingIds(): Promise<string[]> {
+    return this.run((db) => db.getAllKeys('pending') as Promise<string[]>);
+  }
+
+  // ----- Estrutura das pastas, para funcionar sem internet -----
+
+  getList<T>(folderId: string): Promise<T[] | undefined> {
+    return this.run((db) => db.get('lists', folderId) as Promise<T[] | undefined>);
+  }
+
+  /** Guarda o conteúdo de uma pasta e de quem cada item é filho. */
+  async putList(folderId: string, entries: { id: string }[]): Promise<void> {
+    await this.run(async (db) => {
+      const tx = db.transaction(['lists', 'parents'], 'readwrite');
+      await Promise.all([
+        tx.objectStore('lists').put(entries, folderId),
+        ...entries.map((e) => tx.objectStore('parents').put([folderId], e.id)),
+        tx.done,
+      ]);
+    });
+  }
+
+  getParents(id: string): Promise<string[] | undefined> {
+    return this.run((db) => db.get('parents', id) as Promise<string[] | undefined>);
+  }
+
+  async putParents(id: string, parents: string[]): Promise<void> {
+    await this.run((db) => db.put('parents', parents, id));
+  }
+
+  async getAllParents(): Promise<Map<string, string[]>> {
+    return this.run(async (db) => {
+      const tx = db.transaction('parents');
+      const [keys, values] = await Promise.all([tx.store.getAllKeys() as Promise<string[]>, tx.store.getAll() as Promise<string[][]>]);
+      return new Map(keys.map((k, i) => [k, values[i]]));
+    });
+  }
+
+  getThumb(fileId: string): Promise<Thumb | undefined> {
+    return this.run((db) => db.get('thumbs', fileId) as Promise<Thumb | undefined>);
+  }
+
+  async putThumb(thumb: Thumb): Promise<void> {
+    await this.run((db) => db.put('thumbs', thumb));
   }
 
   // ----- Biblioteca: recentes, favoritos, estilos das pastas -----
 
   async getRecents(): Promise<FileRef[]> {
-    return ((await this.db.get('kv', 'recents')) as FileRef[] | undefined) ?? [];
+    return ((await this.run((db) => db.get('kv', 'recents'))) as FileRef[] | undefined) ?? [];
   }
 
   async touchRecent(file: FileRef): Promise<void> {
     const list = (await this.getRecents()).filter((f) => f.id !== file.id);
     list.unshift({ ...file, openedAt: Date.now() });
-    await this.db.put('kv', list.slice(0, 30), 'recents');
+    await this.run((db) => db.put('kv', list.slice(0, 30), 'recents'));
   }
 
   async getFavorites(): Promise<FileRef[]> {
-    return ((await this.db.get('kv', 'favorites')) as FileRef[] | undefined) ?? [];
+    return ((await this.run((db) => db.get('kv', 'favorites'))) as FileRef[] | undefined) ?? [];
   }
 
   async toggleFavorite(file: FileRef): Promise<boolean> {
     const list = await this.getFavorites();
     const exists = list.some((f) => f.id === file.id);
     const next = exists ? list.filter((f) => f.id !== file.id) : [file, ...list];
-    await this.db.put('kv', next, 'favorites');
+    await this.run((db) => db.put('kv', next, 'favorites'));
     return !exists;
   }
 
   async getFolderStyles(): Promise<Record<string, FolderStyle>> {
-    return ((await this.db.get('kv', 'folderStyles')) as Record<string, FolderStyle> | undefined) ?? {};
+    return ((await this.run((db) => db.get('kv', 'folderStyles'))) as Record<string, FolderStyle> | undefined) ?? {};
   }
 
   async setFolderStyle(folderId: string, style: FolderStyle): Promise<void> {
     const all = await this.getFolderStyles();
     all[folderId] = style;
-    await this.db.put('kv', all, 'folderStyles');
+    await this.run((db) => db.put('kv', all, 'folderStyles'));
   }
 
   async getAllViews(): Promise<Record<string, ViewState>> {
-    const keys = (await this.db.getAllKeys('view')) as string[];
-    const values = (await this.db.getAll('view')) as ViewState[];
+    const keys = (await this.run((db) => db.getAllKeys('view'))) as string[];
+    const values = (await this.run((db) => db.getAll('view'))) as ViewState[];
     return Object.fromEntries(keys.map((k, i) => [k, values[i]]));
   }
 }

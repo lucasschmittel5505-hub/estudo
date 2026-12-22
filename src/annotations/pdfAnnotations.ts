@@ -40,10 +40,28 @@ export class ProtectedPdfError extends Error {
   }
 }
 
+/** O arquivo está danificado ou num formato que o gravador não entende. */
+export class UnreadablePdfError extends Error {
+  constructor() {
+    super('Este PDF tem um formato que não aceita anotações.');
+    this.name = 'UnreadablePdfError';
+  }
+}
+
 const DATA_KEY = PDFName.of('EstudoData');
 const NM = PDFName.of('NM');
 const HIDDEN_FLAG = 2;
 const PRINT_FLAG = 4;
+
+/** Duas casas bastam (1/100 de ponto) e deixam o arquivo bem menor. */
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A anotação em JSON, com os números arredondados. */
+function toData(a: Annotation): PDFString | PDFHexString {
+  const json = JSON.stringify(a, (key, value: unknown) => (typeof value === 'number' && key !== 'createdAt' ? round2(value) : value));
+  // Texto simples ocupa um quarto do espaço; acentos e parênteses pedem o formato completo.
+  return /^[\x20-\x7e]*$/.test(json) && !/[()\\]/.test(json) ? PDFString.of(json) : PDFHexString.fromText(json);
+}
 
 const f = (n: number) => (Math.round(n * 100) / 100).toString();
 
@@ -167,7 +185,7 @@ async function loadDoc(bytes: Uint8Array): Promise<PDFDocument> {
     return await PDFDocument.load(bytes, { updateMetadata: false });
   } catch (err) {
     if (err instanceof Error && /encrypt/i.test(err.message)) throw new ProtectedPdfError();
-    throw err;
+    throw err instanceof RangeError ? err : new UnreadablePdfError(); // RangeError = faltou memória
   }
 }
 
@@ -213,7 +231,11 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
   const ctx = doc.context;
   const pages = doc.getPages();
   const gone = new Set([...deletes.filter((d) => !d.sig).map((d) => d.id), ...upserts.map((a) => a.id)]);
-  const foreignGone = new Set(deletes.filter((d) => d.sig).map((d) => `${d.id}|${d.sig}`));
+  // Uma anotação de fora regravada pelo app substitui a original (senão ficaria dobrada).
+  const foreignGone = new Set([
+    ...deletes.filter((d) => d.sig).map((d) => `${d.id}|${d.sig}`),
+    ...upserts.filter((a) => a.foreign).map((a) => `${a.id}|${a.foreign}`),
+  ]);
 
   for (const page of pages) {
     const annots = getAnnots(page);
@@ -260,7 +282,7 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
     if (res.usesFont && font) resources.Font = { Helv: font.ref };
 
     const appearance = ctx.register(
-      ctx.stream(content, { Type: 'XObject', Subtype: 'Form', BBox: rect, Resources: resources as never }),
+      ctx.flateStream(content, { Type: 'XObject', Subtype: 'Form', BBox: rect, Resources: resources as never }),
     );
     const [r, g, b] = hexToRgb(a.color);
     const common: Record<string, unknown> = {
@@ -283,13 +305,13 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
     } else if (a.kind === 'tape') {
       dict = ctx.obj({ ...common, Subtype: 'Square', IC: [r, g, b], BS: { W: 0 } });
     } else {
-      dict = ctx.obj({ ...common, Subtype: 'Ink', InkList: [a.points.flatMap((p) => [p.x, p.y])], BS: { Type: 'Border', W: a.width, S: 'S' } });
+      dict = ctx.obj({ ...common, Subtype: 'Ink', InkList: [a.points.flatMap((p) => [round2(p.x), round2(p.y)])], BS: { Type: 'Border', W: a.width, S: 'S' } });
       if (a.kind === 'ink' && a.tool === 'highlighter') dict.set(PDFName.of('CA'), PDFNumber.of(TOOL_STYLE.highlighter.opacity));
     }
     dict.set(NM, PDFString.of(`${APP_ANNOTATION_PREFIX}${a.id}`));
     dict.set(PDFName.of('T'), PDFString.of('Margem'));
     dict.set(PDFName.of('M'), PDFString.fromDate(new Date(a.createdAt || Date.now())));
-    dict.set(DATA_KEY, PDFHexString.fromText(JSON.stringify(a)));
+    dict.set(DATA_KEY, toData(a));
     page.node.addAnnot(ctx.register(dict));
   }
 

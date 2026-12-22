@@ -1,13 +1,14 @@
 /**
  * Modo demonstração (endereço com ?demo): um "Drive" de mentira, guardado só na memória,
  * com um PDF de exemplo. Serve para testar o leitor e a caneta sem conta Google.
+ *
+ * ?demo&offline começa sem rede; no console, margemDrive.offline = true/false alterna e
+ * margemDrive.failWith.set('*', { status: 401 }) simula a sessão do Google vencida.
  */
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 
-import { LibraryRepository } from './repo/libraryRepository';
-import type { Services } from './services';
+import { buildServices, type Services } from './services';
 import { LocalStore } from './storage/localStore';
-import { SaveService } from './sync/saveService';
 import { FakeDrive } from './test/fakeDrive';
 
 async function samplePdf(): Promise<Uint8Array> {
@@ -41,6 +42,14 @@ export async function createDemoServices(): Promise<Services> {
   }
   const store = await LocalStore.open('estudo-demo');
   await store.setRoots([{ id: 'demo', name: 'Exemplo' }]);
-  const repo = new LibraryRepository(drive, store);
-  return { store, repo, saver: new SaveService(drive, store, repo.guard) };
+  Object.assign(window, { margemDrive: drive });
+  drive.offline = new URLSearchParams(location.search).has('offline');
+  return buildServices(drive, store, {
+    isConnected: () => !drive.failWith.has('*'),
+    isOnline: () => !drive.offline,
+    login: async () => {
+      drive.failWith.delete('*');
+      return null;
+    },
+  });
 }

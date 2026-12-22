@@ -1,4 +1,4 @@
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 
 import { makeInk, makePdf, sampleOfEveryKind } from '../test/fixtures';
@@ -104,8 +104,8 @@ describe('gravar e ler anotações no PDF', () => {
   it('o traço da caneta vai para o PDF como linhas curvas, sem contorno preenchido', async () => {
     const out = await write(await makePdf(1), [makeInk(0)]);
     const [d] = await annotsOf(out);
-    const ap = (d.lookup(PDFName.of('AP')) as PDFDict).lookup(PDFName.of('N')) as unknown as { getContentsString: () => string };
-    const content = ap.getContentsString();
+    const ap = (d.lookup(PDFName.of('AP')) as PDFDict).lookup(PDFName.of('N')) as PDFRawStream;
+    const content = new TextDecoder().decode(decodePDFRawStream(ap).decode());
     expect(content).toMatch(/ c\b/);
     expect(content).toMatch(/\bS\b/);
     expect(content).not.toMatch(/\bf\b/);
@@ -118,6 +118,33 @@ describe('gravar e ler anotações no PDF', () => {
     const size1 = bytes.length;
     for (let i = 0; i < 4; i++) bytes = await write(bytes, set);
     expect(bytes.length).toBeLessThan(size1 * 1.3);
+  });
+
+  it('um traço comum ocupa pouco no arquivo (antes eram uns 13 KB)', async () => {
+    const wave = (k: number) =>
+      makeInk(0, { points: Array.from({ length: 80 }, (_, i) => ({ x: 100 + i * 1.234567, y: 700 - k + Math.sin(i / 5) * 7.654321, pressure: 0.5 + Math.sin(i) / 9 })) });
+    const strokes = Array.from({ length: 20 }, (_, k) => wave(k));
+    const empty = await makePdf(1);
+    const out = await write(empty, strokes);
+    expect((out.length - empty.length) / strokes.length).toBeLessThan(4000);
+    const back = (await extractAnnotations(out)).map((e) => e.annotation);
+    expect(back[0]).toMatchObject({ id: strokes[0].id, kind: 'ink' });
+    const p = (back[0] as typeof strokes[0]).points[40];
+    expect(p.x).toBeCloseTo(strokes[0].points[40].x, 2);
+  });
+
+  it('continua lendo os dados no formato anterior (texto codificado, sem arredondar)', async () => {
+    const a = makeInk(0, { width: 1.23456 });
+    const doc = await PDFDocument.load(await write(await makePdf(1), [a]));
+    const annot = (doc.getPage(0).node.lookup(PDFName.of('Annots')) as PDFArray).lookup(0, PDFDict);
+    annot.set(PDFName.of('EstudoData'), PDFHexString.fromText(JSON.stringify(a)));
+    expect((await extractAnnotations(await doc.save()))[0].annotation).toEqual(a);
+  });
+
+  it('regravar um grifo de outro programa substitui o original em vez de dobrar', async () => {
+    const [foreign] = (await extractAnnotations(await pdfWithForeignAnnotation())).map((e) => e.annotation);
+    const out = await write(await pdfWithForeignAnnotation(), [foreign]);
+    expect((await extractAnnotations(out)).filter((e) => e.annotation.kind === 'highlight')).toHaveLength(1);
   });
 
   it('lê os traços gravados pela primeira versão do app', async () => {

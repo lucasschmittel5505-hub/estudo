@@ -1,42 +1,66 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
-import { getAccessToken, handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
+import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
 import { LibraryScreen, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
 import { createServices, type Services } from './services';
-import type { FlushResult } from './sync/saveService';
+import { noteWhere, takeWhere } from './sync/resume';
 import { LoginScreen, SetupScreen } from './ui/Welcome';
+import { useIdleChores } from './useIdleChores';
 
 // O leitor (pdf.js e pdf-lib) só carrega quando um PDF é aberto: a biblioteca abre mais rápido.
 const ReaderScreen = lazy(() => import('./viewer/ReaderScreen').then((m) => ({ default: m.ReaderScreen })));
 const SettingsSheet = lazy(() => import('./settings/SettingsSheet').then((m) => ({ default: m.SettingsSheet })));
 const demo = new URLSearchParams(location.search).has('demo');
 
-const loginMessage = handleRedirect();
-
 type OpenTab = { entry: PdfEntry; ctx: OpenContext };
+
+const loginMessage = handleRedirect();
+/** Se o app acabou de ir ao Google (ou trocar de versão), volta para onde estava. */
+const resumed = takeWhere<{ place: Place; current: OpenTab | null }>();
+
+/** Só pede para entrar quem nunca entrou: com a sessão vencida o app continua inteiro. */
+const entered = demo || hasLoggedInBefore();
+
+let starting: Promise<Services> | null = null;
+/** Monta os serviços uma vez só e já começa a sincronizar. */
+function startServices(): Promise<Services> {
+  starting ??= (async () => {
+    const services = demo ? await (await import('./demo')).createDemoServices() : await createServices();
+    // Pede ao Safari para não apagar os PDFs e rascunhos quando faltar espaço.
+    void navigator.storage?.persist?.().catch(() => false);
+    void services.sync.start();
+    return services;
+  })();
+  return starting;
+}
 
 export default function App() {
   const [services, setServices] = useState<Services | null>(null);
-  const [loggedIn, setLoggedIn] = useState(() => demo || getAccessToken() !== null);
-  const [place, setPlace] = useState<Place>({ view: 'home' });
-  const [current, setCurrent] = useState<OpenTab | null>(null);
+  const [failed, setFailed] = useState<Error | null>(null);
+  const [place, setPlace] = useState<Place>(resumed?.place ?? { view: 'home' });
+  const [current, setCurrent] = useState<OpenTab | null>(resumed?.current ?? null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(entered ? loginMessage : null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
-    const create = demo ? import('./demo').then((m) => m.createDemoServices()) : createServices();
-    void create.then(async (s) => {
-      setServices(s);
-      // Envia o que ficou pendente de sessões anteriores (por exemplo, se o app foi fechado no meio).
-      if (!demo && getAccessToken() && (await s.store.listPending()).length > 0) {
-        await s.saver.flushAll();
-        setRefreshKey((n) => n + 1);
-      }
-    });
+    if (entered) startServices().then(setServices, setFailed);
   }, []);
 
-  const needLogin = useCallback(() => setLoggedIn(false), []);
+  useEffect(
+    () =>
+      services?.saver.watch({
+        done: (_id, res) => {
+          if (res.kind === 'saved') setRefreshKey((n) => n + 1);
+          if (res.kind !== 'conflict') return;
+          setNotice(`O PDF tinha mudado de um jeito que não deu para juntar. Para não perder nada, suas anotações foram salvas em “${res.file.name}”.`);
+        },
+      }),
+    [services],
+  );
+
+  useEffect(() => noteWhere({ place, current }), [place, current]);
+  useIdleChores(services, !current && !settingsOpen, entered && !demo);
 
   const open = useCallback(
     (entry: PdfEntry, ctx: OpenContext) => {
@@ -55,19 +79,17 @@ export default function App() {
     [services],
   );
 
-  const back = useCallback((lastSave: Promise<FlushResult | null>) => {
-    void lastSave.then((res) => {
-      if (res?.kind === 'conflict') {
-        setNotice(`O PDF tinha mudado de um jeito que não deu para juntar. Para não perder nada, suas anotações foram salvas em “${res.file.name}”.`);
-      }
-      if (res?.kind === 'error' && res.error.name === 'AuthError') setLoggedIn(false);
-      setRefreshKey((n) => n + 1);
-    });
+  const back = useCallback((lastSave: Promise<unknown>) => {
+    void lastSave.finally(() => setRefreshKey((n) => n + 1));
     setCurrent(null);
   }, []);
 
+  const connect = useCallback(() => void services?.sync.connect(), [services]);
+
+  // Sem o armazenamento do aparelho nada funciona: a tela de erro oferece recarregar.
+  if (failed) throw failed;
   if (!isConfigured() && !demo) return <SetupScreen />;
-  if (!loggedIn) return <LoginScreen message={loginMessage} expired={hasLoggedInBefore()} />;
+  if (!entered) return <LoginScreen message={loginMessage} expired={false} />;
   const spinner = (
     <div className="center-message full">
       <div className="spinner" />
@@ -78,14 +100,14 @@ export default function App() {
   const settingsSheet = settingsOpen && (
     <Suspense fallback={null}>
       <SettingsSheet
+        offline={services.offline}
         onClose={() => setSettingsOpen(false)}
         onLogout={
           demo
             ? undefined
             : () => {
                 logout();
-                setSettingsOpen(false);
-                setLoggedIn(false);
+                location.reload();
               }
         }
       />
@@ -114,7 +136,7 @@ export default function App() {
         place={place}
         onPlace={setPlace}
         onOpen={open}
-        onNeedLogin={needLogin}
+        onNeedLogin={connect}
         onSettings={() => setSettingsOpen(true)}
         refreshKey={refreshKey}
         notice={notice}

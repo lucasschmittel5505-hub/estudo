@@ -39,9 +39,9 @@ function tracePath(ctx: CanvasRenderingContext2D, pts: Pt[], closed: boolean, sm
   ctx.lineTo(last.x, last.y);
 }
 
-function drawPathOp(ctx: CanvasRenderingContext2D, op: PathOp, toCss: ToCss, scale: number, alpha = 1) {
+function drawPathOp(ctx: CanvasRenderingContext2D, op: PathOp, toCss: ToCss, scale: number) {
   ctx.save();
-  ctx.globalAlpha = op.opacity * alpha;
+  ctx.globalAlpha = op.opacity;
   ctx.beginPath();
   for (const path of op.paths) tracePath(ctx, path.map(toCss), op.closed, op.smooth);
   if (op.type === 'fill') {
@@ -78,22 +78,10 @@ function drawPenOp(ctx: CanvasRenderingContext2D, op: PenOp, toCss: ToCss, scale
   ctx.restore();
 }
 
-export type DrawOptions = {
-  /** Fitas que estão "abertas" (mostrando o que cobrem). */
-  revealedTapes?: Set<string>;
-  /** Anotações que não devem aparecer (por exemplo, sendo arrastadas noutra camada). */
-  skip?: Set<string>;
-};
-
-export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toCss: ToCss, scale: number, opts: DrawOptions = {}) {
-  if (opts.skip?.has(a.id)) return;
-  const revealed = a.kind === 'tape' && opts.revealedTapes?.has(a.id);
+export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toCss: ToCss, scale: number) {
   for (const op of renderOps(a)) {
-    if (op.type === 'pen') {
-      drawPenOp(ctx, op, toCss, scale);
-      continue;
-    }
-    if (op.type === 'text') {
+    if (op.type === 'pen') drawPenOp(ctx, op, toCss, scale);
+    else if (op.type === 'text') {
       ctx.save();
       ctx.fillStyle = op.color;
       ctx.font = `${op.fontSize * scale}px Helvetica, Arial, sans-serif`;
@@ -103,35 +91,18 @@ export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toC
         ctx.fillText(line.text, p.x, p.y);
       }
       ctx.restore();
-      continue;
-    }
-    if (revealed) {
-      // Fita aberta: só um contorno leve, para mostrar onde ela está.
-      drawPathOp(ctx, op, toCss, scale, 0.16);
-      continue;
-    }
-    drawPathOp(ctx, op, toCss, scale);
+    } else drawPathOp(ctx, op, toCss, scale);
   }
 }
 
-/** Quebra o texto em linhas que cabem na largura (mesma fonte usada no PDF). */
-export function wrapText(text: string, fontSize: number, maxWidth: number): string[] {
-  const canvas = wrapCanvas ?? (wrapCanvas = document.createElement('canvas'));
-  const ctx = canvas.getContext('2d')!;
-  ctx.font = `${fontSize}px Helvetica, Arial, sans-serif`;
-  const out: string[] = [];
-  for (const paragraph of text.split('\n')) {
-    const words = paragraph.split(/(\s+)/);
-    let line = '';
-    for (const w of words) {
-      const test = line + w;
-      if (ctx.measureText(test).width > maxWidth && line.trim()) {
-        out.push(line.trimEnd());
-        line = w.trimStart();
-      } else line = test;
-    }
-    out.push(line.trimEnd());
+/** Junta grifos seguidos da mesma cor num só: onde se cruzam, a cor não escurece. */
+export function mergeHighlights(marks: Annotation[]): Annotation[] {
+  const out: Annotation[] = [];
+  for (const a of marks) {
+    const last = out[out.length - 1];
+    if (a.kind === 'highlight' && last?.kind === 'highlight' && last.color === a.color) {
+      out[out.length - 1] = { ...last, rects: [...last.rects, ...a.rects] };
+    } else out.push(a);
   }
   return out;
 }
-let wrapCanvas: HTMLCanvasElement | null = null;

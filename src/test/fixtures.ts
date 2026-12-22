@@ -1,6 +1,11 @@
 import { PDFDocument } from 'pdf-lib';
 
 import type { Annotation, InkAnnotation } from '../annotations/model';
+import { applyChanges, extractAnnotations } from '../annotations/pdfAnnotations';
+import type { PdfEngine } from '../sync/saveService';
+
+/** Grava e lê o PDF na própria linha do teste (no app isso roda num worker). */
+export const directEngine: PdfEngine = { apply: applyChanges, extract: extractAnnotations };
 
 export async function makePdf(pages = 2): Promise<Uint8Array> {
   const doc = await PDFDocument.create();

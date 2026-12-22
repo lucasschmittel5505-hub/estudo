@@ -11,13 +11,15 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Margem" />
     <meta name="format-detection" content="telephone=no" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fafbf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#12181f" media="(prefers-color-scheme: dark)" />
     <link rel="apple-touch-icon" href="icons/icon-180.png" />
     <link rel="icon" type="image/png" href="icons/icon-192.png" />
     <title>Margem</title>
   </head>
   <body>
+    <!-- Faixa opaca do topo, para qualquer tela (ver TopStrip em src/ui/Sheet.tsx). -->
+    <div class="top-strip base" aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

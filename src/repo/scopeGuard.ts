@@ -13,45 +13,72 @@ export class OutOfScopeError extends Error {
   }
 }
 
+/** Parentesco guardado no aparelho, para abrir PDFs sem internet. */
+export type ParentStore = {
+  getParents(id: string): Promise<string[] | undefined>;
+  putParents(id: string, parents: string[]): Promise<void>;
+};
+
 export class ScopeGuard {
+  /** Só o que o Drive respondeu nesta sessão: é o que vale para gravar. */
   private parentCache = new Map<string, string[]>();
 
   constructor(
-    private drive: DriveClient,
+    private drive: Pick<DriveClient, 'getFile'>,
     private rootIds: () => Promise<string[]>,
+    private saved?: ParentStore,
   ) {}
 
-  /** Anota pais já conhecidos (vindos de uma listagem), para evitar consultas ao Drive. */
-  remember(fileId: string, parents: string[] | undefined) {
-    if (parents) this.parentCache.set(fileId, parents);
+  /** Anota pais já conhecidos (vindos do Drive), para evitar novas consultas. */
+  remember(fileId: string, parents: string[] | undefined, persist = true) {
+    if (!parents) return;
+    this.parentCache.set(fileId, parents);
+    if (persist) void this.saved?.putParents(fileId, parents).catch(() => undefined);
   }
 
-  async isInside(fileId: string): Promise<boolean> {
+  private async driveParents(id: string): Promise<string[]> {
+    const known = this.parentCache.get(id);
+    if (known) return known;
+    const parents = (await this.drive.getFile(id)).parents ?? [];
+    this.remember(id, parents);
+    return parents;
+  }
+
+  /** Sobe pelas pastas até achar uma escolhida. null = falta saber de quem algum item é filho. */
+  private async climb(fileId: string, parentsOf: (id: string) => Promise<string[] | undefined>): Promise<boolean | null> {
     const roots = new Set(await this.rootIds());
     if (roots.size === 0) return false;
     let frontier = [fileId];
+    let unknown = false;
     const seen = new Set<string>();
     for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth++) {
       const next: string[] = [];
       for (const id of frontier) {
         if (seen.has(id)) continue;
         seen.add(id);
-        let parents = this.parentCache.get(id);
-        if (!parents) {
-          parents = (await this.drive.getFile(id)).parents ?? [];
-          this.parentCache.set(id, parents);
-        }
-        for (const p of parents) {
+        const parents = await parentsOf(id);
+        if (!parents) unknown = true;
+        for (const p of parents ?? []) {
           if (roots.has(p)) return true;
           next.push(p);
         }
       }
       frontier = next;
     }
-    return false;
+    return unknown ? null : false;
+  }
+
+  /** Confere no Drive. Obrigatório antes de gravar. */
+  async isInside(fileId: string): Promise<boolean> {
+    return (await this.climb(fileId, (id) => this.driveParents(id))) === true;
   }
 
   async assertInside(fileId: string): Promise<void> {
     if (!(await this.isInside(fileId))) throw new OutOfScopeError();
+  }
+
+  /** Confere só com o que está guardado no aparelho (para abrir sem internet). null = não sei. */
+  isInsideLocally(fileId: string): Promise<boolean | null> {
+    return this.climb(fileId, async (id) => this.parentCache.get(id) ?? (await this.saved?.getParents(id)));
   }
 }

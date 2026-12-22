@@ -11,25 +11,39 @@
  * - Só mexe em arquivos dentro das pastas escolhidas, e nunca apaga nada no Drive.
  */
 import type { Annotation } from '../annotations/model';
-import type { ApplyResult, DeleteRef } from '../annotations/pdfAnnotations';
+import type { ApplyResult, DeleteRef, ExtractedAnnotation } from '../annotations/pdfAnnotations';
 import type { DriveClient, DriveFile } from '../drive/driveClient';
 import type { ScopeGuard } from '../repo/scopeGuard';
-import type { LocalStore } from '../storage/localStore';
+import type { LocalStore, PendingSave } from '../storage/localStore';
+import { errorKind, friendlyMessage, TrashedError } from './errors';
 
 export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string; pageCount?: number };
+
+/** O que foi aplicado no PDF por um envio. */
+export type Sent = { upserts: Annotation[]; deletes: DeleteRef[]; revision: number };
 
 export type FlushResult =
   | { kind: 'nothing' }
   /** merged: o Drive tinha mudanças de outro lugar, e elas foram juntadas com as daqui. */
-  | { kind: 'saved'; file: DriveFile; merged: boolean }
-  | { kind: 'conflict'; file: DriveFile }
+  | { kind: 'saved'; file: DriveFile; merged: boolean; sent: Sent }
+  | { kind: 'conflict'; file: DriveFile; sent: Sent }
   | { kind: 'error'; error: Error };
 
-export type Applier = (pdf: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]) => Promise<ApplyResult>;
+/** Quem grava e lê as anotações no PDF. apply pode consumir os bytes que recebe. */
+export type PdfEngine = {
+  apply(pdf: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]): Promise<ApplyResult>;
+  extract(pdf: Uint8Array): Promise<ExtractedAnnotation[]>;
+};
 
-/** Carrega o gravador de PDF só quando precisa (a biblioteca abre mais leve). */
-const lazyApply: Applier = async (pdf, upserts, deletes) =>
-  (await import('../annotations/pdfAnnotations')).applyChanges(pdf, upserts, deletes);
+/** Acompanha os envios de um arquivo (o leitor aberto) ou de todos (o sincronizador). */
+export type SaveWatcher = {
+  /** Vai enviar estas anotações: a partir daqui elas podem estar no Drive. */
+  sending?(fileId: string, sent: Sent): void;
+  done?(fileId: string, result: FlushResult): void;
+};
+
+/** Quantas vezes recomeça se o PDF do Drive mudar bem na hora do envio. */
+const MAX_ROUNDS = 4;
 
 export function conflictName(name: string): string {
   return `${name.replace(/\.pdf$/i, '')} - conflito.pdf`;
@@ -37,121 +51,218 @@ export function conflictName(name: string): string {
 
 export class SaveService {
   private locks = new Map<string, Promise<unknown>>();
+  private watchers = new Set<SaveWatcher>();
+  /** Anotações que este objeto já gravou no rascunho de cada arquivo. */
+  private owned = new Map<string, Set<string>>();
 
   constructor(
     private drive: DriveClient,
     private store: LocalStore,
-    private guard: Pick<ScopeGuard, 'assertInside'>,
-    private apply: Applier = lazyApply,
+    private guard: Pick<ScopeGuard, 'assertInside'> & Partial<Pick<ScopeGuard, 'remember'>>,
+    private engine: PdfEngine,
   ) {}
 
-  /** Salva no aparelho as mudanças ainda não enviadas deste PDF. Sem mudanças, apaga a cópia. */
-  async saveDraft(target: SaveTarget, upserts: Annotation[], deletes: DeleteRef[], revision: number): Promise<void> {
-    const existing = await this.store.getPending(target.fileId);
-    if (upserts.length === 0 && deletes.length === 0 && existing?.status !== 'uploading') {
-      if (existing) await this.store.deletePending(target.fileId);
-      return;
-    }
-    await this.store.putPending({
-      fileId: target.fileId,
-      name: target.name,
-      parentId: target.parentId,
-      baseModifiedTime: existing?.baseModifiedTime ?? target.baseModifiedTime,
-      pageCount: existing?.pageCount ?? target.pageCount,
-      upserts,
-      deletes,
-      revision,
-      status: existing?.status === 'uploading' ? 'uploading' : 'draft',
-      lastError: existing?.lastError,
-      updatedAt: Date.now(),
+  watch(watcher: SaveWatcher): () => void {
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
+  }
+
+  /** Há algum envio em andamento. */
+  get active(): boolean {
+    return this.locks.size > 0;
+  }
+
+  /**
+   * Salva no aparelho as mudanças ainda não enviadas deste PDF. Sem mudanças, apaga a cópia.
+   *
+   * owned: ids que quem chama conhece. O que já estava no rascunho e não é dele (outra
+   * aba, ou uma sessão anterior ainda não carregada) é preservado.
+   */
+  async saveDraft(target: SaveTarget, upserts: Annotation[], deletes: DeleteRef[], revision: number, owned = this.ownedOf(target.fileId)): Promise<void> {
+    for (const a of [...upserts, ...deletes]) owned.add(a.id);
+    await this.store.updatePending(target.fileId, (existing) => {
+      const others = (item: { id: string }) => !owned.has(item.id);
+      const allUpserts = [...(existing?.upserts.filter(others) ?? []), ...upserts];
+      const allDeletes = [...(existing?.deletes.filter(others) ?? []), ...deletes];
+      const uploading = existing?.status === 'uploading';
+      if (!allUpserts.length && !allDeletes.length && !uploading) return undefined;
+      return {
+        ...target,
+        upserts: allUpserts,
+        deletes: allDeletes,
+        attempted: existing?.attempted,
+        revision,
+        status: uploading ? 'uploading' : 'draft',
+        lastError: existing?.lastError,
+        updatedAt: Date.now(),
+      };
     });
+  }
+
+  private ownedOf(fileId: string): Set<string> {
+    let set = this.owned.get(fileId);
+    if (!set) this.owned.set(fileId, (set = new Set()));
+    return set;
   }
 
   /** Envia ao Drive o que estiver pendente para este arquivo. Um envio por vez por arquivo. */
   flush(fileId: string): Promise<FlushResult> {
     const previous = this.locks.get(fileId) ?? Promise.resolve();
-    const run = previous.catch(() => undefined).then(() => this.doFlush(fileId));
-    this.locks.set(fileId, run);
-    void run.finally(() => {
+    const run = previous.then(async () => {
+      const result = await this.doFlush(fileId);
       if (this.locks.get(fileId) === run) this.locks.delete(fileId);
+      this.watchers.forEach((w) => w.done?.(fileId, result));
+      return result;
     });
+    this.locks.set(fileId, run);
     return run;
   }
 
-  async flushAll(): Promise<FlushResult[]> {
-    const pending = await this.store.listPending();
+  /** Envia todos os pendentes, um de cada vez, menos os que skip recusar. Para se faltar internet ou acesso. */
+  async flushAll(skip: (fileId: string) => boolean = () => false): Promise<FlushResult[]> {
     const results: FlushResult[] = [];
-    for (const p of pending) results.push(await this.flush(p.fileId));
+    for (const id of await this.store.pendingIds()) {
+      if (skip(id)) continue;
+      const result = await this.flush(id);
+      results.push(result);
+      if (result.kind === 'error' && ['auth', 'offline'].includes(errorKind(result.error))) break;
+    }
     return results;
   }
 
+  /** Pega o que há para enviar e marca como "enviando". Sem mudanças, limpa o rascunho. */
+  private take(fileId: string): Promise<PendingSave | undefined> {
+    return this.store.updatePending(fileId, (p) => {
+      if (!p || (!p.upserts.length && !p.deletes.length)) return undefined;
+      const attempted = [...new Set([...(p.attempted ?? []), ...[...p.upserts, ...p.deletes].map((a) => a.id)])];
+      return { ...p, attempted, status: 'uploading', updatedAt: Date.now() };
+    });
+  }
+
   private async doFlush(fileId: string): Promise<FlushResult> {
-    const pending = await this.store.getPending(fileId);
-    if (!pending) return { kind: 'nothing' };
-    if (pending.upserts.length === 0 && pending.deletes.length === 0) {
-      await this.store.deletePending(fileId);
-      return { kind: 'nothing' };
-    }
-    const revision = pending.revision;
-
     try {
-      await this.guard.assertInside(fileId);
-      await this.store.putPending({ ...pending, status: 'uploading', updatedAt: Date.now() });
+      if (!(await this.store.getPending(fileId))) return { kind: 'nothing' };
+      for (let round = 0; round < MAX_ROUNDS; round++) {
+        const remote = await this.drive.getFile(fileId);
+        if (remote.trashed) throw new TrashedError();
+        this.guard.remember?.(fileId, remote.parents);
+        await this.guard.assertInside(fileId);
 
-      const remote = await this.drive.getFile(fileId);
-      const changedRemotely = remote.modifiedTime !== pending.baseModifiedTime;
+        const pending = await this.take(fileId);
+        if (!pending) return { kind: 'nothing' };
+        const sent: Sent = { upserts: pending.upserts, deletes: pending.deletes, revision: pending.revision };
+        this.watchers.forEach((w) => w.sending?.(fileId, sent));
 
-      // Sempre a versão mais nova do Drive (do aparelho, se for a mesma).
-      const cached = await this.store.getCachedFile(fileId);
-      const latest =
-        cached && cached.modifiedTime === remote.modifiedTime ? cached.bytes : await this.drive.download(fileId);
-
-      const { bytes, pageCount } = await this.apply(latest, pending.upserts, pending.deletes);
-
-      if (changedRemotely && pending.pageCount !== undefined && pageCount !== pending.pageCount) {
-        // Páginas incluídas ou tiradas em outro lugar: as anotações cairiam na página errada.
-        const copyBytes =
-          cached && cached.modifiedTime === pending.baseModifiedTime
-            ? (await this.apply(cached.bytes, pending.upserts, pending.deletes)).bytes
-            : bytes;
-        const copy = await this.drive.createFile(conflictName(pending.name), pending.parentId, copyBytes);
-        await this.finish(fileId, revision, null);
-        return { kind: 'conflict', file: copy };
+        const result = await this.send(fileId, pending, sent, remote);
+        if (result) return result;
       }
-
-      const updated = await this.drive.updateContent(fileId, bytes);
-      await this.store.putCachedFile({ fileId, modifiedTime: updated.modifiedTime, bytes });
-      await this.finish(fileId, revision, updated.modifiedTime, pageCount);
-      return { kind: 'saved', file: updated, merged: changedRemotely };
+      throw new Error('O PDF está mudando no Drive agora mesmo. O app tenta de novo sozinho.');
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
-      const current = await this.store.getPending(fileId);
-      if (current) {
-        await this.store.putPending({ ...current, status: 'error', lastError: error.message, updatedAt: Date.now() });
+      try {
+        await this.store.updatePending(fileId, (p) => p && { ...p, status: 'error', lastError: friendlyMessage(error), updatedAt: Date.now() });
+      } catch {
+        /* o rascunho continua como estava */
       }
       return { kind: 'error', error };
     }
   }
 
-  /**
-   * Se nada mudou durante o envio, a cópia local some. Se mudou, ela continua,
-   * agora sobre a versão nova do arquivo (aplicar de novo as mesmas mudanças não
-   * duplica nada).
-   */
-  private async finish(fileId: string, revision: number, newBase: string | null, pageCount?: number): Promise<void> {
-    const current = await this.store.getPending(fileId);
-    if (!current) return;
-    if (current.revision === revision || newBase === null) {
-      await this.store.deletePending(fileId);
-      return;
+  /** Uma tentativa de envio. null = o arquivo do Drive mudou no meio; é preciso recomeçar. */
+  private async send(fileId: string, pending: PendingSave, sent: Sent, remote: DriveFile): Promise<FlushResult | null> {
+    const changedRemotely = remote.modifiedTime !== pending.baseModifiedTime;
+    // Sempre a versão mais nova do Drive (do aparelho, se for a mesma).
+    const latest = (await this.cachedVersion(fileId, remote.modifiedTime)) ?? (await this.drive.download(fileId));
+    const { bytes, pageCount } = await this.engine.apply(latest, pending.upserts, pending.deletes);
+
+    if (changedRemotely && pending.pageCount !== undefined && pageCount !== pending.pageCount) {
+      // Páginas incluídas ou tiradas em outro lugar: as anotações cairiam na página errada.
+      const base = await this.cachedVersion(fileId, pending.baseModifiedTime);
+      const copyBytes = base ? (await this.engine.apply(base, pending.upserts, pending.deletes)).bytes : bytes;
+      const copy = await this.drive.createFile(conflictName(pending.name), pending.parentId, copyBytes);
+      // O que mudou durante o envio segue para a cópia.
+      await this.store.movePending(fileId, (p) =>
+        p.revision === sent.revision
+          ? undefined
+          : { ...p, fileId: copy.id, name: copy.name, baseModifiedTime: copy.modifiedTime, status: 'draft', lastError: undefined },
+      );
+      await this.store
+        .putCachedFile({ fileId: copy.id, name: copy.name, parentId: pending.parentId, modifiedTime: copy.modifiedTime, bytes: copyBytes })
+        .catch(() => undefined);
+      return { kind: 'conflict', file: copy, sent };
     }
-    await this.store.putPending({
-      ...current,
-      baseModifiedTime: newBase,
-      pageCount: pageCount ?? current.pageCount,
-      status: 'draft',
-      lastError: undefined,
-      updatedAt: Date.now(),
+
+    // Última conferência antes de gravar por cima.
+    if ((await this.drive.getFile(fileId)).modifiedTime !== remote.modifiedTime) return null;
+    const file = await this.drive.updateContent(fileId, bytes);
+    await this.finish(fileId, file, bytes, pageCount, sent);
+
+    const rescued = await this.rescueOverwritten(fileId, remote, file, bytes, pending, pageCount);
+    if (!rescued) return { kind: 'saved', file, merged: changedRemotely, sent };
+    await this.finish(fileId, rescued.file, rescued.bytes, pageCount, sent);
+    return { kind: 'saved', file: rescued.file, merged: true, sent };
+  }
+
+  private async cachedVersion(fileId: string, modifiedTime: string): Promise<Uint8Array | null> {
+    if ((await this.store.getFileMeta(fileId))?.modifiedTime !== modifiedTime) return null;
+    const file = await this.store.getCachedFile(fileId);
+    return file?.modifiedTime === modifiedTime ? file.bytes : null;
+  }
+
+  /**
+   * Se nada mudou durante o envio, a cópia local some. Se mudou, ela continua, agora
+   * sobre a versão nova do arquivo (aplicar de novo as mesmas mudanças não duplica
+   * nada); o que foi enviado e apagado no meio tempo vira exclusão.
+   */
+  private finish(fileId: string, file: DriveFile, bytes: Uint8Array, pageCount: number, sent: Sent): Promise<void> {
+    return this.store.finishUpload({ fileId, name: file.name, parentId: file.parents?.[0], modifiedTime: file.modifiedTime, bytes }, (p) => {
+      if (!p || p.revision === sent.revision) return undefined;
+      const mentioned = new Set([...p.upserts, ...p.deletes].map((a) => a.id));
+      const undone = sent.upserts.filter((a) => !mentioned.has(a.id)).map((a) => ({ id: a.id }));
+      return {
+        ...p,
+        deletes: [...p.deletes, ...undone],
+        baseModifiedTime: file.modifiedTime,
+        pageCount,
+        attempted: undefined,
+        status: 'draft',
+        lastError: undefined,
+        updatedAt: Date.now(),
+      };
     });
   }
+
+  /**
+   * Outro aparelho pode ter enviado bem entre a última conferência e o nosso envio, e o
+   * nosso ter ficado por cima. O Drive guarda as versões: se houver uma no meio, traz de
+   * volta o que ela tinha de novo. Se falhar, a versão continua no histórico do Drive.
+   */
+  private async rescueOverwritten(fileId: string, before: DriveFile, mine: DriveFile, bytes: Uint8Array, pending: PendingSave, pageCount: number) {
+    if (!before.headRevisionId || !mine.headRevisionId) return null;
+    try {
+      const revisions = await this.drive.listRevisions(fileId);
+      const from = revisions.indexOf(before.headRevisionId);
+      const to = revisions.indexOf(mine.headRevisionId);
+      if (from < 0 || to - from < 2) return null;
+      const theirs = await this.drive.downloadRevision(fileId, revisions[to - 1]);
+      if ((await this.engine.apply(theirs.slice(), [], [])).pageCount !== pageCount) {
+        await this.drive.createFile(conflictName(pending.name), pending.parentId, theirs);
+        return null;
+      }
+      const old = byId(await this.engine.extract(await this.drive.downloadRevision(fileId, before.headRevisionId)));
+      const now = byId(await this.engine.extract(theirs));
+      const touched = new Set([...pending.upserts, ...pending.deletes].map((a) => a.id));
+      const upserts = [...now.values()].filter((a) => !touched.has(a.id) && JSON.stringify(old.get(a.id)) !== JSON.stringify(a));
+      const deletes = [...old.keys()].filter((id) => !touched.has(id) && !now.has(id)).map((id) => ({ id }));
+      if (!upserts.length && !deletes.length) return null;
+      const merged = await this.engine.apply(bytes.slice(), upserts, deletes);
+      return { file: await this.drive.updateContent(fileId, merged.bytes), bytes: merged.bytes };
+    } catch (err) {
+      console.warn('Não deu para conferir versões simultâneas no Drive', err);
+      return null;
+    }
+  }
 }
+
+/** Só as anotações do próprio app: as de outros programas não têm um id estável. */
+const byId = (found: ExtractedAnnotation[]) => new Map(found.filter((f) => !f.annotation.foreign).map((f) => [f.annotation.id, f.annotation]));

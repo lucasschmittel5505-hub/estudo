@@ -4,7 +4,9 @@
  */
 import { memo, useEffect, useRef } from 'react';
 
-import type { PageSize, PDFDocumentProxy } from './pdfjs';
+import { activity } from './activity';
+import { releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy } from './pdfjs';
+import { enqueue, PRIORITY } from './renderQueue';
 
 const THUMB_W = 104;
 
@@ -44,28 +46,31 @@ const Thumb = memo(function Thumb({ doc, index, size }: { doc: PDFDocumentProxy;
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    let task: { cancel: () => void } | null = null;
-    let drawn = false;
+    let cancel: (() => void) | null = null;
+    const clear = () => {
+      cancel?.();
+      cancel = null;
+      canvas.width = 0;
+      canvas.height = 0;
+    };
     const io = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting && !drawn) {
-          drawn = true;
-          void doc.getPage(index + 1).then((page) => {
-            const dpr = Math.min(2, window.devicePixelRatio || 1);
-            const vp = page.getViewport({ scale: (THUMB_W / size.width) * dpr });
-            canvas.width = Math.floor(vp.width);
-            canvas.height = Math.floor(vp.height);
-            const t = page.render({ canvas, viewport: vp });
-            task = t;
-            t.promise.catch(() => {
-              drawn = false;
-            });
-          });
-        } else if (!entry.isIntersecting && drawn) {
-          task?.cancel();
-          drawn = false;
-          canvas.width = 0;
-          canvas.height = 0;
+        if (!entry.isIntersecting) clear();
+        // Na fila das páginas: nunca disputa com a leitura nem com a caneta.
+        else if (!cancel) {
+          cancel = enqueue(
+            () => (activity.isFastScroll() ? null : PRIORITY.thumb),
+            async (signal) => {
+              const page = await doc.getPage(index + 1);
+              const dpr = Math.min(2, window.devicePixelRatio || 1);
+              const drawn = await renderPage(page, (THUMB_W / size.width) * dpr, signal, { background: '#ffffff' });
+              if (!drawn) return;
+              canvas.width = drawn.width;
+              canvas.height = drawn.height;
+              canvas.getContext('2d')?.drawImage(drawn, 0, 0);
+              releaseCanvas(drawn);
+            },
+          );
         }
       },
       { rootMargin: '300px 0px' },
@@ -73,9 +78,7 @@ const Thumb = memo(function Thumb({ doc, index, size }: { doc: PDFDocumentProxy;
     io.observe(canvas);
     return () => {
       io.disconnect();
-      task?.cancel();
-      canvas.width = 0;
-      canvas.height = 0;
+      clear();
     };
   }, [doc, index, size]);
 

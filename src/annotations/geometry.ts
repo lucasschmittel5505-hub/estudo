@@ -1,6 +1,6 @@
 /**
- * Geometria das ferramentas: borracha, laço, apagar riscando, formas e marca-texto
- * que gruda no texto. Funções puras, cobertas por testes.
+ * Geometria das ferramentas: borracha, apagar riscando e segurar para endireitar.
+ * Funções puras, cobertas por testes.
  */
 import {
   annotationBounds,
@@ -9,7 +9,6 @@ import {
   type InkAnnotation,
   type InkPoint,
   type Pt,
-  type ShapeKind,
 } from './model';
 import { shapePaths } from './render';
 
@@ -44,7 +43,7 @@ export function pointInPolygon(p: Pt, poly: Pt[]): boolean {
   return inside;
 }
 
-/** Linhas que representam a anotação (para tocar, apagar e selecionar). */
+/** Linhas que representam a anotação (para apagar). */
 export function annotationLines(a: Annotation): { paths: Pt[][]; closed: boolean; reach: number } {
   switch (a.kind) {
     case 'ink':
@@ -127,19 +126,6 @@ export function eraseInkArea(a: InkAnnotation, center: Pt, radius: number, newId
   return pieces.filter((pts) => pts.length >= 2).map((points) => ({ ...a, id: newId(), points }));
 }
 
-/** Anotações selecionadas pelo laço: as que têm a maior parte dentro do contorno. */
-export function selectWithLasso(annotations: Annotation[], lasso: Pt[]): string[] {
-  if (lasso.length < 3) return [];
-  return annotations
-    .filter((a) => {
-      const pts = annotationLines(a).paths.flat();
-      if (pts.length === 0) return false;
-      const inside = pts.filter((p) => pointInPolygon(p, lasso)).length;
-      return inside / pts.length >= 0.5;
-    })
-    .map((a) => a.id);
-}
-
 /**
  * Rabisco de apagar: vai e volta várias vezes, rápido, num espaço pequeno.
  * Retorna true se o traço parece um rabisco (zigue-zague), não escrita.
@@ -195,82 +181,35 @@ export function hitByScribble(annotations: Annotation[], scribble: Pt[], toleran
     .map((a) => a.id);
 }
 
-/** Simplificação de Ramer–Douglas–Peucker. */
-export function simplify(points: Pt[], epsilon: number): Pt[] {
-  if (points.length < 3) return points;
-  let maxD = 0;
-  let index = 0;
+/**
+ * O traço é quase uma reta? Decide se segurar a caneta parada no fim o endireita.
+ * minLength afasta letras e riscos curtos. O tremido do fim, com a caneta parada,
+ * não pesa: o que conta é o quanto os pontos fogem da reta entre as pontas.
+ */
+export function isNearlyStraight(points: Pt[], minLength: number): boolean {
+  if (points.length < 3) return false;
   const a = points[0];
   const b = points[points.length - 1];
-  for (let i = 1; i < points.length - 1; i++) {
-    const d = distToSegment(points[i], a, b);
-    if (d > maxD) {
-      maxD = d;
-      index = i;
-    }
+  const chord = Math.hypot(b.x - a.x, b.y - a.y);
+  if (chord < minLength) return false;
+  // Onde a caneta chegou ao fim (dali em diante é só tremor).
+  let arrived = points.length - 1;
+  while (arrived > 1 && Math.hypot(points[arrived - 1].x - b.x, points[arrived - 1].y - b.y) < 6) arrived--;
+  let length = 0;
+  let off = 0;
+  for (let i = 1; i < points.length; i++) {
+    if (i <= arrived) length += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    off = Math.max(off, distToSegment(points[i], a, b));
   }
-  if (maxD <= epsilon) return [a, b];
-  const left = simplify(points.slice(0, index + 1), epsilon);
-  const right = simplify(points.slice(index), epsilon);
-  return [...left.slice(0, -1), ...right];
+  return off <= chord * 0.07 && chord / length > 0.85;
 }
 
-export type RecognizedShape = { shape: ShapeKind; points: Pt[] };
-
-/**
- * "Segurar para endireitar": transforma um traço feito à mão na forma certinha
- * mais parecida (linha, triângulo, retângulo ou elipse).
- */
-export function recognizeShape(points: Pt[]): RecognizedShape | null {
-  if (points.length < 2) return null;
-  const [x0, y0, x1, y1] = annotationBoundsOfPts(points);
-  const diag = Math.hypot(x1 - x0, y1 - y0);
-  if (diag < 4) return null;
-  const first = points[0];
-  const last = points[points.length - 1];
-  const closed = Math.hypot(last.x - first.x, last.y - first.y) < diag * 0.25;
-  if (!closed) return { shape: 'line', points: [first, last] };
-
-  let corners = simplify(points, diag * 0.07);
-  // Junta o último vértice ao primeiro, já que o traço é fechado.
-  if (corners.length > 2 && Math.hypot(corners[0].x - corners[corners.length - 1].x, corners[0].y - corners[corners.length - 1].y) < diag * 0.25) {
-    corners = corners.slice(0, -1);
-  }
-  if (corners.length === 3) return { shape: 'triangle', points: corners };
-  if (corners.length === 4) return { shape: 'rect', points: [{ x: x0, y: y0 }, { x: x1, y: y1 }] };
-  return { shape: 'ellipse', points: [{ x: x0, y: y0 }, { x: x1, y: y1 }] };
-}
-
-/** Caixa de uma linha de texto da página, em coordenadas do PDF. */
-export type TextLineBox = { x0: number; x1: number; y0: number; y1: number };
-
-/**
- * Marca-texto que gruda no texto: um traço quase horizontal sobre uma linha de texto
- * vira uma faixa reta, na altura da linha, cobrindo só o trecho com texto.
- */
-export function snapHighlight(points: Pt[], lines: TextLineBox[]): { points: [Pt, Pt]; width: number } | null {
-  if (points.length < 2 || lines.length === 0) return null;
-  const [x0, y0, x1, y1] = annotationBoundsOfPts(points);
-  if (x1 - x0 < 4 || y1 - y0 > (x1 - x0) * 0.35) return null;
-  const midY = points.reduce((s, p) => s + p.y, 0) / points.length;
-  let best: TextLineBox | null = null;
-  let bestScore = Infinity;
-  for (const line of lines) {
-    const overlapX = Math.min(x1, line.x1) - Math.max(x0, line.x0);
-    if (overlapX <= 0) continue;
-    const h = line.y1 - line.y0;
-    const cy = (line.y0 + line.y1) / 2;
-    const dy = Math.abs(midY - cy);
-    if (dy > h * 0.9) continue;
-    if (dy < bestScore) {
-      bestScore = dy;
-      best = line;
-    }
-  }
-  if (!best) return null;
-  const cy = (best.y0 + best.y1) / 2;
-  const sx = Math.max(x0, best.x0);
-  const ex = Math.min(x1, best.x1);
-  if (ex - sx < 2) return null;
-  return { points: [{ x: sx, y: cy }, { x: ex, y: cy }], width: (best.y1 - best.y0) * 1.1 };
+/** Encaixa a reta na horizontal ou na vertical quando falta pouco (em graus). */
+export function snapLine(from: Pt, to: Pt, degrees = 4): Pt {
+  const dx = Math.abs(to.x - from.x);
+  const dy = Math.abs(to.y - from.y);
+  const limit = Math.tan((degrees * Math.PI) / 180);
+  if (dy <= dx * limit) return { x: to.x, y: from.y };
+  if (dx <= dy * limit) return { x: from.x, y: to.y };
+  return to;
 }

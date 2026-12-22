@@ -99,7 +99,16 @@ export function textBox(a: TextAnnotation): Bounds {
   return [a.x, a.y - h, a.x + a.width, a.y];
 }
 
+const boundsCache = new WeakMap<Annotation, Bounds>();
+
+/** Caixa da anotação. As anotações nunca mudam por dentro (são trocadas), então guarda a conta. */
 export function annotationBounds(a: Annotation): Bounds {
+  let b = boundsCache.get(a);
+  if (!b) boundsCache.set(a, (b = computeBounds(a)));
+  return b;
+}
+
+function computeBounds(a: Annotation): Bounds {
   switch (a.kind) {
     case 'text':
       return textBox(a);
@@ -111,31 +120,5 @@ export function annotationBounds(a: Annotation): Bounds {
       return boundsOfPoints(a.points, a.width * (a.tool === 'highlighter' ? 0.6 : 1.2));
     case 'highlight':
       return boundsOfPoints(a.rects.flatMap((r) => [{ x: r[0], y: r[1] }, { x: r[2], y: r[3] }]));
-  }
-}
-
-/** Aplica uma transformação a todos os pontos (mover/redimensionar no laço). */
-export function mapAnnotation(a: Annotation, f: (p: Pt) => Pt, widthScale = 1): Annotation {
-  switch (a.kind) {
-    case 'ink':
-      return { ...a, width: a.width * widthScale, points: a.points.map((p) => ({ ...f(p), pressure: p.pressure })) };
-    case 'shape':
-      return { ...a, width: a.width * widthScale, points: a.points.map(f) };
-    case 'tape':
-      return { ...a, width: a.width * widthScale, points: [f(a.points[0]), f(a.points[1])] };
-    case 'highlight':
-      return {
-        ...a,
-        rects: a.rects.map((r) => {
-          const p = f({ x: r[0], y: r[1] });
-          const q = f({ x: r[2], y: r[3] });
-          return [Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y)] as Bounds;
-        }),
-      };
-    case 'text': {
-      const tl = f({ x: a.x, y: a.y });
-      const br = f({ x: a.x + a.width, y: a.y });
-      return { ...a, x: tl.x, y: tl.y, width: Math.abs(br.x - tl.x), fontSize: a.fontSize * widthScale };
-    }
   }
 }

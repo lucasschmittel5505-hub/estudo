@@ -5,8 +5,9 @@
  * organização mudar no futuro (etiquetas, cadernos próprios), muda só aqui.
  */
 import { FOLDER_MIME, type DriveClient, type DriveFile } from '../drive/driveClient';
-import type { LocalStore, RootFolder } from '../storage/localStore';
-import { ScopeGuard } from './scopeGuard';
+import type { LocalStore, PendingSave, RootFolder } from '../storage/localStore';
+import { TrashedError } from '../sync/errors';
+import { OutOfScopeError, ScopeGuard } from './scopeGuard';
 
 export type LibraryEntry =
   | { kind: 'folder'; id: string; name: string }
@@ -19,6 +20,7 @@ export type OpenedPdf = {
   modifiedTime: string;
   bytes: Uint8Array;
   fromCache: boolean;
+  pageSizes?: { width: number; height: number }[];
 };
 
 function toEntry(f: DriveFile, parentId: string): LibraryEntry {
@@ -36,12 +38,13 @@ function toEntry(f: DriveFile, parentId: string): LibraryEntry {
 
 export class LibraryRepository {
   readonly guard: ScopeGuard;
+  private thumbUrls = new Map<string, string>();
 
   constructor(
     private drive: DriveClient,
     private store: LocalStore,
   ) {
-    this.guard = new ScopeGuard(drive, async () => (await store.getRoots()).map((r) => r.id));
+    this.guard = new ScopeGuard(drive, async () => (await store.getRoots()).map((r) => r.id), store);
   }
 
   roots(): Promise<RootFolder[]> {
@@ -60,13 +63,22 @@ export class LibraryRepository {
     await this.store.setRoots(roots.filter((r) => r.id !== folderId));
   }
 
-  /** Conteúdo de uma pasta da biblioteca (só dentro das pastas escolhidas). */
+  /** Conteúdo atual de uma pasta no Drive (só dentro das escolhidas). Guarda o resultado no aparelho. */
   async list(folderId: string): Promise<LibraryEntry[]> {
     const roots = await this.store.getRoots();
     if (!roots.some((r) => r.id === folderId)) await this.guard.assertInside(folderId);
     const files = await this.drive.listChildren(folderId);
-    for (const f of files) this.guard.remember(f.id, f.parents ?? [folderId]);
-    return files.map((f) => toEntry(f, folderId));
+    for (const f of files) this.guard.remember(f.id, f.parents ?? [folderId], false);
+    const entries = files.map((f) => toEntry(f, folderId));
+    await this.store.putList(folderId, entries).catch(() => undefined);
+    return entries;
+  }
+
+  /** O que a pasta tinha da última vez (sem internet). null = nunca foi vista neste aparelho. */
+  async listCached(folderId: string): Promise<LibraryEntry[] | null> {
+    const roots = await this.store.getRoots();
+    if (!roots.some((r) => r.id === folderId) && !(await this.guard.isInsideLocally(folderId))) return null;
+    return (await this.store.getList<LibraryEntry>(folderId)) ?? null;
   }
 
   /** Só pastas, em qualquer lugar do Drive: usado na tela de escolher pastas. */
@@ -75,24 +87,80 @@ export class LibraryRepository {
     return files.map((f) => ({ id: f.id, name: f.name }));
   }
 
-  /** Abre um PDF: usa a cópia do aparelho se ela for a versão mais recente. */
   /** Dados atuais do arquivo no Drive (sem baixar), para saber se chegou versão nova. */
-  async peek(fileId: string) {
+  async peek(fileId: string): Promise<DriveFile> {
+    const meta = await this.drive.getFile(fileId);
+    this.guard.remember(fileId, meta.parents);
     await this.guard.assertInside(fileId);
-    return this.drive.getFile(fileId);
+    if (meta.trashed) throw new TrashedError();
+    return meta;
   }
 
-  async open(fileId: string): Promise<OpenedPdf> {
-    await this.guard.assertInside(fileId);
-    const meta = await this.drive.getFile(fileId);
-    const parentId = meta.parents?.[0] ?? '';
-    const cached = await this.store.getCachedFile(fileId);
-    if (cached && cached.modifiedTime === meta.modifiedTime) {
-      await this.store.putCachedFile(cached);
-      return { id: fileId, name: meta.name, parentId, modifiedTime: meta.modifiedTime, bytes: cached.bytes, fromCache: true };
+  /** Baixa a versão atual, sem guardar no aparelho. */
+  async download(meta: DriveFile): Promise<OpenedPdf> {
+    await this.guard.assertInside(meta.id);
+    const bytes = await this.drive.download(meta.id);
+    return { id: meta.id, name: meta.name, parentId: meta.parents?.[0] ?? '', modifiedTime: meta.modifiedTime, bytes, fromCache: false };
+  }
+
+  /**
+   * Abre a cópia guardada no aparelho, junto com as mudanças ainda não enviadas, sem
+   * usar a internet. null = não está guardado (ou não dá para saber se pode abrir).
+   */
+  async openLocal(fileId: string): Promise<{ pdf: OpenedPdf; pending?: PendingSave } | null> {
+    let allowed = await this.guard.isInsideLocally(fileId);
+    if (allowed === null) {
+      // PDFs guardados antes desta versão: vale a pasta de onde foram abertos.
+      const roots = new Set((await this.store.getRoots()).map((r) => r.id));
+      const recent = (await this.store.getRecents()).find((r) => r.id === fileId);
+      allowed = !!recent?.rootId && roots.has(recent.rootId);
+      if (!allowed) return null;
     }
-    const bytes = await this.drive.download(fileId);
-    await this.store.putCachedFile({ fileId, modifiedTime: meta.modifiedTime, bytes });
-    return { id: fileId, name: meta.name, parentId, modifiedTime: meta.modifiedTime, bytes, fromCache: false };
+    if (!allowed) throw new OutOfScopeError();
+    const { file, pending } = await this.store.readForOpen(fileId);
+    if (!file) return null;
+    void this.store.patchFileMeta(fileId, { lastOpened: Date.now() });
+    const { name = pending?.name ?? '', parentId = pending?.parentId ?? '', modifiedTime, bytes, pageSizes } = file;
+    return { pdf: { id: fileId, name, parentId, modifiedTime, bytes, fromCache: true, pageSizes }, pending };
+  }
+
+  /** Abre a versão mais nova do Drive: usa a cópia do aparelho se for a mesma. */
+  async open(fileId: string): Promise<OpenedPdf> {
+    const meta = await this.peek(fileId);
+    const parentId = meta.parents?.[0] ?? '';
+    const known = await this.store.getFileMeta(fileId);
+    const cached = known?.modifiedTime === meta.modifiedTime ? await this.store.getCachedFile(fileId) : undefined;
+    if (cached) {
+      void this.store.patchFileMeta(fileId, { lastOpened: Date.now(), name: meta.name, parentId });
+      const { modifiedTime, bytes, pageSizes } = cached;
+      return { id: fileId, name: meta.name, parentId, modifiedTime, bytes, fromCache: true, pageSizes };
+    }
+    const opened = await this.download(meta);
+    await this.keep(opened);
+    return opened;
+  }
+
+  /** Guarda um PDF no aparelho. Sem espaço, o PDF abre do mesmo jeito. Devolve se guardou. */
+  async keep(pdf: OpenedPdf): Promise<boolean> {
+    const { id: fileId, name, parentId, modifiedTime, bytes, pageSizes } = pdf;
+    try {
+      await this.store.putCachedFile({ fileId, name, parentId, modifiedTime, bytes, pageSizes });
+      return true;
+    } catch (err) {
+      console.warn('Não deu para guardar o PDF no aparelho', err);
+      return false;
+    }
+  }
+
+  /** Capa guardada no aparelho (feita quando o PDF é aberto), ou null. */
+  async thumb(entry: { id: string }): Promise<string | null> {
+    const known = this.thumbUrls.get(entry.id);
+    if (known) return known;
+    const saved = await this.store.getThumb(entry.id).catch(() => undefined);
+    if (!saved) return null;
+    // Outra chamada pode ter criado o endereço enquanto esta lia o banco.
+    const url = this.thumbUrls.get(entry.id) ?? URL.createObjectURL(saved.blob);
+    this.thumbUrls.set(entry.id, url);
+    return url;
   }
 }

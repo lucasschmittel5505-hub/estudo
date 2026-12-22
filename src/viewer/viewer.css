@@ -1,0 +1,113 @@
+/* Área de leitura: páginas, camadas e tela cheia. As cores vêm das variáveis de styles.css. */
+
+/* A leitura ocupa a tela toda, por trás da barra; o respiro no topo é a altura dela. */
+.reader-scroll {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  touch-action: pan-x pan-y;
+  padding-top: var(--bar-h, 0px);
+  padding-bottom: calc(64px + env(safe-area-inset-bottom));
+}
+
+/* A palma tinha começado a rolar quando a caneta tocou: trava até ela subir. */
+.reader-scroll.pen-lock {
+  overflow: hidden;
+}
+
+.reader-scroll.finger-draw,
+.reader-scroll.finger-draw .page-touch {
+  touch-action: none;
+}
+
+.reader-content {
+  position: relative;
+}
+
+.reader-content.pinching .page {
+  will-change: transform;
+}
+
+.page {
+  position: absolute;
+  z-index: 0;
+  background: #fff;
+  box-shadow: var(--page-shadow);
+}
+
+.page > canvas,
+.page-touch {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/*
+ * Grifo por baixo do texto: a página é desenhada com fundo transparente por cima dele,
+ * então a letra continua preta sem nenhum efeito de mistura (leve na rolagem). Páginas
+ * com fundo próprio usam "multiplicar", como o PDF Expert.
+ */
+.page > .page-marks {
+  z-index: 0;
+}
+
+.page > .page-image,
+.page > .page-detail {
+  z-index: 1;
+}
+
+.page.opaque > .page-marks {
+  z-index: 1;
+  mix-blend-mode: multiply;
+}
+
+.page > .page-ink {
+  z-index: 2;
+}
+
+.page > .page-live {
+  z-index: 3;
+}
+
+.page > .page-tip {
+  z-index: 4;
+  width: 224px;
+  height: 224px;
+  visibility: hidden;
+  will-change: transform;
+}
+
+.page > .page-touch {
+  z-index: 5;
+  pointer-events: auto;
+  touch-action: pan-x pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* PDF protegido: o motivo de a caneta não escrever, some sozinho. */
+.reader-note {
+  position: absolute;
+  left: 50%;
+  bottom: calc(68px + env(safe-area-inset-bottom));
+  z-index: 10;
+  width: max-content;
+  max-width: min(440px, calc(100% - 32px));
+  margin: 0;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}

@@ -1,72 +1,98 @@
-/** Ajustes do app: caneta, gestos e conta. */
-import { Icon } from '../ui/Icon';
-import { updateSettings, useSettings } from './settings';
+/** Ajustes do app: caneta, uso sem internet, diagnóstico e conta. */
+import { useState } from 'react';
 
-export function SettingsSheet({ onClose, onLogout }: { onClose: () => void; onLogout?: () => void }) {
-  const s = useSettings();
+import type { OfflineLibrary } from '../sync/contracts';
+import { Sheet } from '../ui/Sheet';
+import { DEVICE, formatBytes, useOffline } from '../ui/useSync';
+import { updateSettings, useSettings, type Settings } from './settings';
+
+type Props = {
+  onClose: () => void;
+  onLogout?: () => void;
+  /** PDFs guardados no aparelho, para mostrar e liberar o espaço usado. */
+  offline?: OfflineLibrary;
+};
+
+export function SettingsSheet({ onClose, onLogout, offline }: Props) {
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet settings" role="dialog" aria-label="Ajustes" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-bar">
-          <span className="bar-spacer" />
-          <div className="sheet-title">Ajustes</div>
-          <button className="text-button strong" onClick={onClose}>
-            Pronto
-          </button>
-        </div>
-        <div className="sheet-body">
-          <h3 className="set-head">Caneta e gestos</h3>
-          <div className="set-group">
-            <Switch label="Rabiscar por cima apaga" note="Rabisque sobre um traço ou grifo para apagá-lo." value={s.scribbleErase} onChange={(v) => updateSettings({ scribbleErase: v })} />
-            <Switch label="Desenhar com o dedo" note="Desligado: só o Apple Pencil anota e o dedo rola a página." value={s.fingerDraws} onChange={(v) => updateSettings({ fingerDraws: v })} />
-            <Switch label="Toque com dois dedos desfaz" value={s.twoFingerUndo} onChange={(v) => updateSettings({ twoFingerUndo: v })} />
-            <Switch label="Toque com três dedos refaz" value={s.threeFingerRedo} onChange={(v) => updateSettings({ threeFingerRedo: v })} />
-          </div>
+    <Sheet
+      title="Ajustes"
+      onClose={onClose}
+      right={
+        <button className="text-button" onClick={onClose}>
+          Pronto
+        </button>
+      }
+    >
+      <h3 className="set-head">Caneta e gestos</h3>
+      <Switch name="holdToStraighten" label="Segurar endireita o traço" note="Pare a caneta no fim do traço, sem levantar." />
+      <Switch name="scribbleErase" label="Rabiscar por cima apaga" note="Vale para traços e grifos." />
+      <Switch name="fingerDraws" label="Desenhar com o dedo" note="Desligado, só o Apple Pencil escreve e o dedo rola a página." />
+      <Switch name="twoFingerUndo" label="Tocar com dois dedos desfaz" />
+      <Switch name="threeFingerRedo" label="Tocar com três dedos refaz" />
 
-          <h3 className="set-head">Sincronização</h3>
-          <div className="set-group">
-            <p className="set-note">
-              Suas anotações vão para o próprio PDF no Drive alguns segundos depois que você para de anotar, e também ao sair do PDF ou do app.
-              Ao abrir um PDF ou voltar ao app, ele busca a versão mais nova. Anotações feitas em outro aparelho ou em outro programa são juntadas com as daqui.
-            </p>
-          </div>
+      {offline && <OfflineSpace offline={offline} />}
 
-          <h3 className="set-head">Diagnóstico</h3>
-          <div className="set-group">
-            <Switch
-              label="Mostrar fluidez"
-              note="Mostra no editor quantos quadros por segundo o app desenha e quantos pontos a caneta manda. Útil para medir travadas."
-              value={s.showStats}
-              onChange={(v) => updateSettings({ showStats: v })}
-            />
-          </div>
+      <h3 className="set-head">Diagnóstico</h3>
+      <Switch name="showStats" label="Mostrar fluidez" note="Mostra sobre o PDF a velocidade da tela e da caneta." />
 
-          {onLogout && (
-            <>
-              <h3 className="set-head">Conta</h3>
-              <div className="set-group">
-                <button className="set-row danger-row" onClick={onLogout}>
-                  <span>Sair da conta Google</span>
-                  <Icon name="logout" size={18} />
-                </button>
-              </div>
-              <p className="hint">Sair não apaga nada: as anotações que ainda não foram enviadas continuam guardadas neste aparelho.</p>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+      {onLogout && (
+        <>
+          <h3 className="set-head">Conta</h3>
+          <div className="set-row">
+            <span>
+              Google Drive
+              <small>Sair não apaga nada: o que falta enviar continua guardado no {DEVICE}.</small>
+            </span>
+            <button className="button danger" onClick={onLogout}>
+              Sair da conta
+            </button>
+          </div>
+        </>
+      )}
+    </Sheet>
   );
 }
 
-function Switch({ label, note, value, onChange }: { label: string; note?: string; value: boolean; onChange: (v: boolean) => void }) {
+function OfflineSpace({ offline }: { offline: OfflineLibrary }) {
+  const { bytes } = useOffline({ offline });
+  const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const free = async () => {
+    setState('busy');
+    await offline.clearUnpinned();
+    setState('done');
+  };
+  return (
+    <>
+      <h3 className="set-head">Sem internet</h3>
+      <div className="set-row">
+        <span>
+          {formatBytes(bytes)} em PDFs guardados
+          <small>
+            {state === 'done'
+              ? 'Espaço liberado. O que você marcou para manter continua aqui.'
+              : 'Liberar espaço tira só as cópias que você não marcou para manter. No Drive nada muda.'}
+          </small>
+        </span>
+        <button className="button" onClick={() => void free()} disabled={state === 'busy' || bytes === 0}>
+          Liberar espaço
+        </button>
+      </div>
+    </>
+  );
+}
+
+type Toggle = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+
+function Switch({ name, label, note }: { name: Toggle; label: string; note?: string }) {
+  const settings = useSettings();
   return (
     <label className="set-row">
       <span>
         {label}
         {note && <small>{note}</small>}
       </span>
-      <input type="checkbox" className="switch" checked={value} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" className="switch" checked={settings[name]} onChange={(e) => updateSettings({ [name]: e.target.checked })} />
     </label>
   );
 }
