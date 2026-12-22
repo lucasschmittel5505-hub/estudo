@@ -81,6 +81,11 @@ export class LibraryRepository {
     return (await this.store.getList<LibraryEntry>(folderId)) ?? null;
   }
 
+  /** Nome de uma pasta, para o usuário poder adicioná-la de novo. */
+  async folder(id: string): Promise<RootFolder> {
+    return { id, name: (await this.drive.getFile(id)).name };
+  }
+
   /** Só pastas, em qualquer lugar do Drive: usado na tela de escolher pastas. */
   async browseFolders(folderId: string): Promise<{ id: string; name: string }[]> {
     const files = await this.drive.listChildren(folderId, { foldersOnly: true });
@@ -136,19 +141,22 @@ export class LibraryRepository {
       return { id: fileId, name: meta.name, parentId, modifiedTime, bytes, fromCache: true, pageSizes };
     }
     const opened = await this.download(meta);
-    await this.keep(opened);
+    await this.keep(opened, known?.modifiedTime);
     return opened;
   }
 
-  /** Guarda um PDF no aparelho. Sem espaço, o PDF abre do mesmo jeito. Devolve se guardou. */
-  async keep(pdf: OpenedPdf): Promise<boolean> {
+  /**
+   * Guarda no aparelho um PDF baixado, se a cópia daqui ainda for a de antes do download
+   * (expected). stale = outra versão entrou no meio e foi mantida; full = falta espaço.
+   */
+  async keep(pdf: OpenedPdf, expected: string | undefined, unlessPending = false): Promise<'kept' | 'stale' | 'full'> {
     const { id: fileId, name, parentId, modifiedTime, bytes, pageSizes } = pdf;
     try {
-      await this.store.putCachedFile({ fileId, name, parentId, modifiedTime, bytes, pageSizes });
-      return true;
+      const kept = await this.store.putDownloaded({ fileId, name, parentId, modifiedTime, bytes, pageSizes }, expected, unlessPending);
+      return kept ? 'kept' : 'stale';
     } catch (err) {
       console.warn('Não deu para guardar o PDF no aparelho', err);
-      return false;
+      return 'full';
     }
   }
 

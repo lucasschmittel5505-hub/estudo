@@ -65,6 +65,7 @@ export function usePinchZoom(options: Options) {
     let pinch: Pinch | null = null;
     /** Terminando o zoom (animação curta até a posição final). */
     let settling = 0;
+    let commitNow: (() => void) | null = null;
     let tap: { start: number; count: number; x: number; y: number; moved: boolean; single: boolean } | null = null;
     let lastTap: { t: number; x: number; y: number } | null = null;
     let tapTimer = 0;
@@ -144,6 +145,7 @@ export function usePinchZoom(options: Options) {
 
       const commit = () => {
         settling = 0;
+        commitNow = null;
         // As páginas continuam esticadas até o novo zoom estar no lugar (sem piscar).
         if (next !== zoom) {
           pendingScroll.current = { left, top };
@@ -157,7 +159,8 @@ export function usePinchZoom(options: Options) {
         activity.setPinching(false);
       };
       const far = Math.abs(to.tx - from.tx) + Math.abs(to.ty - from.ty) > 1.5 || Math.abs(to.k / from.k - 1) > 0.003;
-      if (!far) return commit();
+      if (!far || !ms) return commit();
+      commitNow = commit;
       const t0 = performance.now();
       const step = (now: number) => {
         const t = clamp((now - t0) / ms, 0, 1);
@@ -281,6 +284,19 @@ export function usePinchZoom(options: Options) {
       } else el.classList.remove('pen-lock');
     });
 
+    // App escondido no meio da pinça: conclui já (as animações param e o fim dos toques pode não vir).
+    const offInterrupt = activity.onInterrupt(() => {
+      window.clearTimeout(tapTimer);
+      tap = lastTap = null;
+      fingersDown = 0;
+      const p = pinch;
+      pinch = null;
+      if (settling) {
+        cancelAnimationFrame(settling);
+        commitNow?.();
+      } else if (p?.active) settle(p, p.k, 0);
+    });
+
     el.addEventListener('touchstart', onStart, { passive: false });
     el.addEventListener('touchmove', onMove, { passive: false });
     el.addEventListener('touchend', onEnd);
@@ -290,6 +306,7 @@ export function usePinchZoom(options: Options) {
     el.addEventListener('gesturestart', stopGesture);
     return () => {
       offPen();
+      offInterrupt();
       window.clearTimeout(tapTimer);
       if (settling) cancelAnimationFrame(settling);
       if (settling || pinch?.active) activity.setPinching(false);

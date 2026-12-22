@@ -6,17 +6,14 @@ import type { OfflineFileState, OfflineLibrary, OfflineSnapshot, SyncState, Sync
 /** O nome do aparelho nas frases ("Salvo no iPad"). */
 export const DEVICE = /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'iPad';
 
-type Source = { sync?: SyncStatus; offline?: OfflineLibrary };
-
 const never = () => () => undefined;
-const NO_SYNC: SyncState = { online: true, connected: true, busy: false, pendingCount: 0, lastSyncAt: null, problem: null };
 const NO_OFFLINE: OfflineSnapshot = { files: {}, pinnedFiles: new Set(), pinnedFolders: new Set(), bytes: 0 };
 
-export function useSyncState({ sync }: Source): SyncState {
-  return useSyncExternalStore(sync ? (fn) => sync.subscribe(fn) : never, () => sync?.getState() ?? NO_SYNC);
+export function useSyncState(sync: SyncStatus): SyncState {
+  return useSyncExternalStore((fn) => sync.subscribe(fn), () => sync.getState());
 }
 
-export function useOffline({ offline }: Source): OfflineSnapshot {
+export function useOffline({ offline }: { offline?: OfflineLibrary }): OfflineSnapshot {
   return useSyncExternalStore(offline ? (fn) => offline.subscribe(fn) : never, () => offline?.getSnapshot() ?? NO_OFFLINE);
 }
 

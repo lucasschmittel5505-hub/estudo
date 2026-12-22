@@ -6,7 +6,7 @@ export type WorkerRequest =
   | { id: number; type: 'apply'; bytes: Uint8Array; upserts: Annotation[]; deletes: DeleteRef[] };
 
 export type WorkerResponse =
-  | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array; pageCount?: number }
+  | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array; pageCount?: number; missing?: number }
   | { id: number; ok: false; error: string; errorName: string };
 
 /** Sem resposta neste tempo, o worker é dado como travado e recriado. */
@@ -74,5 +74,5 @@ export async function extractInWorker(bytes: Uint8Array): Promise<ExtractedAnnot
 /** Aplica as mudanças num PDF fora da tela principal. Consome os bytes. */
 export async function applyInWorker(bytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]) {
   const res = await call({ type: 'apply', bytes, upserts, deletes });
-  return { bytes: res.bytes!, pageCount: res.pageCount! };
+  return { bytes: res.bytes!, pageCount: res.pageCount!, missing: res.missing ?? 0 };
 }

@@ -203,7 +203,12 @@ function deleteAnnotObjects(doc: PDFDocument, ref: PDFObject, dict: PDFDict) {
 export const FOREIGN_PREFIX = 'ext:';
 export const foreignId = (ref: string) => `${FOREIGN_PREFIX}${ref}`;
 
-export type ApplyResult = { bytes: Uint8Array; pageCount: number };
+export type ApplyResult = {
+  bytes: Uint8Array;
+  pageCount: number;
+  /** Quantas anotações ficaram de fora porque a página delas não existe neste PDF. */
+  missing: number;
+};
 
 /**
  * Anotação apagada. Para as de outros programas, sig confere que o objeto do PDF
@@ -230,7 +235,8 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
   const doc = await loadDoc(pdfBytes);
   const ctx = doc.context;
   const pages = doc.getPages();
-  const gone = new Set([...deletes.filter((d) => !d.sig).map((d) => d.id), ...upserts.map((a) => a.id)]);
+  // Também as de fora: se a exclusão foi desfeita, a anotação voltou como cópia do app.
+  const gone = new Set([...deletes, ...upserts].map((a) => a.id));
   // Uma anotação de fora regravada pelo app substitui a original (senão ficaria dobrada).
   const foreignGone = new Set([
     ...deletes.filter((d) => d.sig).map((d) => `${d.id}|${d.sig}`),
@@ -260,10 +266,14 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
   let font: PDFFont | null = null;
   if (upserts.some((a) => a.kind === 'text')) font = await doc.embedFont(StandardFonts.Helvetica);
 
+  let missing = 0;
   for (const original of upserts) {
     const { foreign: _drop, ...a } = original;
     const page = pages[a.page];
-    if (!page) continue;
+    if (!page) {
+      missing++;
+      continue;
+    }
     const rect = annotationBounds(a);
     const res: Resources = { gs: new Map(), usesFont: false };
     const content = renderOps(a)
@@ -315,7 +325,7 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
     page.node.addAnnot(ctx.register(dict));
   }
 
-  return { bytes: await doc.save(), pageCount: pages.length };
+  return { bytes: await doc.save(), pageCount: pages.length, missing };
 }
 
 /**

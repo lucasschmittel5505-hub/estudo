@@ -13,6 +13,8 @@ export type ViewState = {
   page: number;
   zoom: number;
   offsetInPage: number;
+  /** Posição horizontal com zoom, em parte da largura do conteúdo (0 a 1). */
+  offsetX?: number;
   updatedAt: number;
   /** Total de páginas, para mostrar o progresso de leitura na biblioteca. */
   pageCount?: number;
@@ -223,16 +225,35 @@ export class LocalStore {
     this.emit('files');
   }
 
+  /**
+   * Guarda um PDF baixado, só se a cópia do aparelho ainda for a de quando o download
+   * começou (expected): um envio pode ter guardado uma mais nova no meio. Compara a versão,
+   * e não a data, porque outros programas podem gravar no Drive com data antiga.
+   */
+  async putDownloaded(file: NewCachedFile, expected: string | undefined, unlessPending = false): Promise<boolean> {
+    const written = await this.writeFile(
+      file,
+      false,
+      ['files', 'fileMeta', 'pending'],
+      () => undefined,
+      async (tx, old) => old?.modifiedTime === expected && !(unlessPending && (await tx.objectStore('pending').getKey(file.fileId))),
+    );
+    if (written) this.emit('files');
+    return written;
+  }
+
   private writeFile(
     file: NewCachedFile,
     keepPages: boolean,
     stores: string[],
     also: (tx: IDBPTransaction<unknown, string[], 'readwrite'>) => unknown,
-  ): Promise<void> {
+    allowed: (tx: IDBPTransaction<unknown, string[], 'readwrite'>, old: FileMeta | undefined) => Promise<boolean> = async () => true,
+  ): Promise<boolean> {
     return this.run(async (db) => {
       const tx = db.transaction(stores, 'readwrite');
       const work = async () => {
         const old = (await tx.objectStore('fileMeta').get(file.fileId)) as FileMeta | undefined;
+        if (!(await allowed(tx, old))) return false;
         const { fileId, modifiedTime, bytes } = file;
         const meta: FileMeta = {
           fileId,
@@ -248,8 +269,9 @@ export class LocalStore {
           tx.objectStore('files').put({ fileId, modifiedTime, bytes }),
           also(tx),
         ]);
+        return true;
       };
-      await Promise.all([work(), tx.done]);
+      return (await Promise.all([work(), tx.done]))[0];
     });
   }
 
@@ -399,6 +421,12 @@ export class LocalStore {
     const list = (await this.getRecents()).filter((f) => f.id !== file.id);
     list.unshift({ ...file, openedAt: Date.now() });
     await this.run((db) => db.put('kv', list.slice(0, 30), 'recents'));
+  }
+
+  async removeRecents(ids: ReadonlySet<string>): Promise<void> {
+    if (!ids.size) return;
+    const left = (await this.getRecents()).filter((f) => !ids.has(f.id));
+    await this.run((db) => db.put('kv', left, 'recents'));
   }
 
   async getFavorites(): Promise<FileRef[]> {

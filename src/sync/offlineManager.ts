@@ -131,6 +131,7 @@ export class OfflineManager implements OfflineLibrary {
     this.queue = new Map(missing.map((w) => [w.id, 'queued']));
     await this.publish();
 
+    let complete = true;
     for (const w of missing) {
       await this.waitTurn();
       if (this.pins !== pinsAtStart) break; // marcou ou desmarcou algo: recomeça com a lista nova
@@ -139,22 +140,28 @@ export class OfflineManager implements OfflineLibrary {
       this.queue.set(w.id, 'downloading');
       await this.publish();
       try {
-        await this.download(w);
+        complete = (await this.download(w)) && complete;
       } catch (err) {
         if (errorKind(err) !== 'permanent') throw err; // sem acesso só a este arquivo: segue para o próximo
       }
       this.queue.delete(w.id);
     }
-    if (this.pins === pinsAtStart) this.lastScanAt = Date.now();
-    else this.wake();
+    if (this.pins !== pinsAtStart) this.wake();
+    else if (complete) this.lastScanAt = Date.now();
   }
 
-  private async download(w: Wanted) {
+  /** false = o PDF foi aberto ou enviado durante o download: fica a cópia de lá. */
+  private async download(w: Wanted): Promise<boolean> {
     await this.trim(w.size);
     const used = (await this.store.listFileMeta()).reduce((sum, m) => sum + (m.fileId === w.id ? 0 : m.size), 0);
     if (used + w.size > (await this.budget())) throw new NoSpaceError();
     const meta = { id: w.id, name: w.name, mimeType: 'application/pdf', parents: [w.parentId], modifiedTime: w.modifiedTime };
-    if (!(await this.repo.keep(await this.repo.download(meta)))) throw new NoSpaceError();
+    const before = (await this.store.getFileMeta(w.id))?.modifiedTime;
+    const pdf = await this.repo.download(meta);
+    if (w.id === this.openFileId()) return false;
+    const result = await this.repo.keep(pdf, before, true);
+    if (result === 'full') throw new NoSpaceError();
+    return result === 'kept';
   }
 
   /** Todos os PDFs marcados, com a versão atual do Drive. */

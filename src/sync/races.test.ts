@@ -115,3 +115,25 @@ it('sem espaço para guardar o PDF, o envio continua valendo', async () => {
   expect((await service.flush('pdf1')).kind).toBe('saved');
   expect(await store.getPending('pdf1')).toBeUndefined();
 });
+
+it('anotação em página que não existe não é dada como enviada', async () => {
+  const lost = makeInk(5);
+  await service.saveDraft({ ...target, pageCount: undefined }, [lost], [], 1);
+  const res = await service.flush('pdf1');
+  expect(res).toMatchObject({ kind: 'error', error: { name: 'MissingPagesError' } });
+  expect((await store.getPending('pdf1'))?.upserts).toEqual([lost]);
+  expect(drive.calls.some((c) => c.startsWith('update') || c.startsWith('create'))).toBe(false);
+});
+
+it('um aviso de tela que falha não trava os próximos envios', async () => {
+  const off = service.watch({
+    done: () => {
+      throw new Error('tela quebrada');
+    },
+  });
+  await service.saveDraft(target, [makeInk(0)], [], 1);
+  expect((await service.flush('pdf1')).kind).toBe('saved');
+  off();
+  expect((await service.flush('pdf1')).kind).toBe('nothing');
+  expect(service.active).toBe(false);
+});

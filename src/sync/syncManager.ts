@@ -12,6 +12,8 @@ import type { FlushResult, SaveService } from './saveService';
 
 const BACKOFF_START_MS = 5000;
 const BACKOFF_MAX_MS = 5 * 60_000;
+/** Com um PDF aberto, de quanto em quanto tempo pergunta se ele mudou no Drive. */
+const WATCH_OPEN_MS = 60_000;
 
 /** Espera antes da próxima tentativa: dobra a cada falha, com uma variação ao acaso. */
 export function backoffDelay(failures: number, random = Math.random()): number {
@@ -94,9 +96,19 @@ export class SyncManager implements SyncStatus, SessionHost {
     window.addEventListener('focus', () => this.wakeUp());
     // O acesso vence com o app aberto: o estado precisa acompanhar.
     setInterval(() => this.update(), 30_000);
+    setInterval(() => void this.checkOpenPdf(), WATCH_OPEN_MS);
     this.set({ lastSyncAt: await this.d.store.getSetting<number | null>('lastSyncAt', null) });
     await this.count();
     this.kick(0);
+  }
+
+  /** Pergunta ao Drive (só os dados, sem baixar) se o PDF aberto mudou em outro aparelho. */
+  async checkOpenPdf(): Promise<void> {
+    this.update();
+    if (!this.session || this.running || !this.state.online || !this.state.connected) return;
+    if (globalThis.document?.visibilityState === 'hidden') return;
+    await this.session.refresh();
+    this.update();
   }
 
   /** Voltou a internet ou o app: tenta logo. focus e visibilitychange chegam juntos e viram um só. */

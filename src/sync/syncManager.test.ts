@@ -5,6 +5,7 @@ import { LibraryRepository } from '../repo/libraryRepository';
 import { LocalStore } from '../storage/localStore';
 import { FakeDrive } from '../test/fakeDrive';
 import { directEngine, makeInk, makePdf, uniqueDbName } from '../test/fixtures';
+import { addFolderBack, removeFolder } from './folders';
 import { OfflineManager } from './offlineManager';
 import { SaveService } from './saveService';
 import { backoffDelay, SyncManager } from './syncManager';
@@ -202,5 +203,93 @@ describe('guardar para uso sem internet', () => {
     await offline.clearUnpinned();
     expect(await cached()).toEqual(['b', 'c']);
     expect(drive.files.has('a')).toBe(true);
+  });
+});
+
+it('download em segundo plano que termina depois de um envio não regride a cópia do aparelho', async () => {
+  await repo.open('a');
+  await offline.pinFile({ id: 'a', name: 'a.pdf' });
+  drive.touchRemotely('a');
+  const download = drive.download.bind(drive);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let waiting = false;
+  drive.download = async (id) => {
+    const bytes = await download(id);
+    if (!waiting) {
+      waiting = true;
+      await gate;
+    }
+    return bytes;
+  };
+  const job = offline.refresh(true);
+  await vi.waitFor(() => expect(waiting).toBe(true));
+  const mine = await draft('a');
+  await saver.flush('a');
+  release();
+  await job;
+  const copy = (await store.getCachedFile('a'))!;
+  expect(copy.modifiedTime).toBe(drive.files.get('a')!.meta.modifiedTime);
+  expect((await extractAnnotations(copy.bytes)).map((e) => e.annotation.id)).toEqual([mine.id]);
+});
+
+describe('PDF aberto e parado', () => {
+  const session = () => ({ fileId: () => 'a', ready: Promise.resolve(), isQuiet: () => true, saveLocal: vi.fn(), sync: vi.fn(), refresh: vi.fn(async () => undefined) });
+
+  it('pergunta ao Drive se mudou; sem acesso ao Google ou com o app escondido, não', async () => {
+    const s = session();
+    const detach = sync.attach(s);
+    await sync.checkOpenPdf();
+    expect(s.refresh).toHaveBeenCalledTimes(1);
+    connected = false;
+    await sync.checkOpenPdf();
+    connected = true;
+    vi.stubGlobal('document', { visibilityState: 'hidden' });
+    await sync.checkOpenPdf();
+    vi.unstubAllGlobals();
+    detach();
+    await sync.checkOpenPdf();
+    expect(s.refresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('tirar uma pasta do app', () => {
+  const parts = () => ({ repo, store, saver, offline, sync });
+  const recent = (id: string) => store.touchRecent({ id, name: id, parentId: 'raiz', modifiedTime: '', rootId: 'raiz', path: ['Medicina'] });
+
+  it('envia antes o que falta e limpa os Recentes dela', async () => {
+    await repo.list('raiz');
+    const a = await draft('a');
+    await recent('a');
+    await store.touchRecent({ id: 'x', name: 'x', parentId: 'outra', modifiedTime: '', rootId: 'outra' });
+    expect(await removeFolder(parts(), 'raiz')).toBeNull();
+    expect(await inDrive('a')).toEqual([a.id]);
+    expect(await store.getRoots()).toEqual([]);
+    expect((await store.getRecents()).map((r) => r.id)).toEqual(['x']);
+  });
+
+  it('sem internet, a pasta fica e a explicação aparece', async () => {
+    await repo.list('raiz');
+    await draft('a');
+    await recent('a');
+    drive.offline = true;
+    expect(await removeFolder(parts(), 'raiz')).toMatch(/continua no app.*internet/);
+    expect(await store.getRoots()).toHaveLength(1);
+    expect(await store.getRecents()).toHaveLength(1);
+    expect(await store.getPending('a')).toBeDefined();
+  });
+
+  it.each([true, false])('pendência já presa: adicionar a pasta de novo resolve (nos Recentes: %s)', async (known) => {
+    const a = await draft('a');
+    if (known) await recent('a');
+    await store.setRoots([]); // como a versão anterior do app deixava
+    await sync.syncNow();
+    expect(await inDrive('a')).toEqual([]);
+    const stuck = (await store.getPending('a'))!;
+    expect(stuck.lastError).toMatch(/fora das pastas/);
+    expect(await addFolderBack(parts(), stuck)).toMatch(/Medicina/);
+    expect(await store.getRoots()).toEqual([{ id: 'raiz', name: 'Medicina' }]);
+    expect(await inDrive('a')).toEqual([a.id]);
+    expect(await store.listPending()).toEqual([]);
   });
 });

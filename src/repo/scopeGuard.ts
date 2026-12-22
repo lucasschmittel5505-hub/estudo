@@ -6,9 +6,11 @@ import type { DriveClient } from '../drive/driveClient';
 
 const MAX_DEPTH = 40;
 
+export const OUT_OF_SCOPE = 'Este arquivo está fora das pastas escolhidas no app.';
+
 export class OutOfScopeError extends Error {
   constructor() {
-    super('Este arquivo está fora das pastas escolhidas no app.');
+    super(OUT_OF_SCOPE);
     this.name = 'OutOfScopeError';
   }
 }
@@ -44,9 +46,9 @@ export class ScopeGuard {
     return parents;
   }
 
-  /** Sobe pelas pastas até achar uma escolhida. null = falta saber de quem algum item é filho. */
-  private async climb(fileId: string, parentsOf: (id: string) => Promise<string[] | undefined>): Promise<boolean | null> {
-    const roots = new Set(await this.rootIds());
+  /** Sobe pelas pastas até achar uma de "roots". null = falta saber de quem algum item é filho. */
+  private async climb(fileId: string, parentsOf: (id: string) => Promise<string[] | undefined>, rootIds: string[]): Promise<boolean | null> {
+    const roots = new Set(rootIds);
     if (roots.size === 0) return false;
     let frontier = [fileId];
     let unknown = false;
@@ -70,7 +72,7 @@ export class ScopeGuard {
 
   /** Confere no Drive. Obrigatório antes de gravar. */
   async isInside(fileId: string): Promise<boolean> {
-    return (await this.climb(fileId, (id) => this.driveParents(id))) === true;
+    return (await this.climb(fileId, (id) => this.driveParents(id), await this.rootIds())) === true;
   }
 
   async assertInside(fileId: string): Promise<void> {
@@ -78,7 +80,7 @@ export class ScopeGuard {
   }
 
   /** Confere só com o que está guardado no aparelho (para abrir sem internet). null = não sei. */
-  isInsideLocally(fileId: string): Promise<boolean | null> {
-    return this.climb(fileId, async (id) => this.parentCache.get(id) ?? (await this.saved?.getParents(id)));
+  async isInsideLocally(fileId: string, roots?: string[]): Promise<boolean | null> {
+    return this.climb(fileId, async (id) => this.parentCache.get(id) ?? (await this.saved?.getParents(id)), roots ?? (await this.rootIds()));
   }
 }

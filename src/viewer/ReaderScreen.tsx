@@ -43,8 +43,6 @@ type PdfEntry = Extract<LibraryEntry, { kind: 'pdf' }>;
 type Props = {
   entry: PdfEntry;
   services: Services;
-  /** Pastas até o PDF, para mostrar embaixo do nome. */
-  path: string[];
   /** Sair do PDF. Conta como "fechar": salva e envia. */
   onBack: (lastSave: Promise<FlushResult | null>) => void;
   onSettings: () => void;
@@ -206,6 +204,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     if (view) {
       const page = clamp(view.page, 0, sizes.length - 1);
       el.scrollTop = (layout.tops[page] + view.offsetInPage * sizes[page].height) * layout.scale;
+      el.scrollLeft = (view.offsetX ?? 0) * layout.contentW;
     } else if (ps) {
       el.scrollLeft = ps.left;
       el.scrollTop = ps.top;
@@ -225,12 +224,14 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     if (!el || !layout || !loaded) return;
     const top = el.scrollTop / layout.scale;
     const page = pageAt(layout.tops, top);
-    const offsetInPage = clamp((top - layout.tops[page]) / loaded.sizes[page].height, 0, 1);
+    // Negativo só na margem acima da primeira página.
+    const offsetInPage = clamp((top - layout.tops[page]) / loaded.sizes[page].height, -0.1, 1);
     furthest.current = Math.max(furthest.current, page);
     await store.setView(entry.id, {
       page,
       zoom,
       offsetInPage,
+      offsetX: el.scrollLeft / layout.contentW,
       updatedAt: Date.now(),
       pageCount: loaded.sizes.length,
       furthestPage: furthest.current,
@@ -239,12 +240,38 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
   useEffect(() => {
     writeViewRef.current = writeView;
   });
+  const scheduleView = useCallback(() => {
+    window.clearTimeout(viewTimer.current);
+    viewTimer.current = window.setTimeout(() => void writeViewRef.current(), 400);
+  }, []);
   const onScroll = () => {
     if (scrollRef.current) activity.noteScroll(scrollRef.current.scrollTop);
     updateRange();
-    window.clearTimeout(viewTimer.current);
-    viewTimer.current = window.setTimeout(() => void writeView(), 400);
+    scheduleView();
   };
+  // Ao abrir e depois de mudar o zoom ou girar, mesmo sem rolar.
+  useEffect(() => {
+    if (layout) scheduleView();
+  }, [layout, scheduleView]);
+  // Saiu do app: encerra o gesto e guarda o lugar. Na captura, roda antes de a sessão gravar.
+  useEffect(() => {
+    const leave = () => {
+      if (document.visibilityState !== 'hidden') return;
+      activity.interrupt();
+      void writeViewRef.current();
+    };
+    const onPageHide = () => {
+      activity.interrupt();
+      void writeViewRef.current();
+    };
+    window.addEventListener('visibilitychange', leave, true);
+    window.addEventListener('pagehide', onPageHide, true);
+    return () => {
+      window.removeEventListener('visibilitychange', leave, true);
+      window.removeEventListener('pagehide', onPageHide, true);
+      window.clearTimeout(viewTimer.current);
+    };
+  }, []);
 
   usePinchZoom({
     scrollRef,
@@ -270,7 +297,11 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     return () => window.clearTimeout(timer);
   }, [readOnly]);
 
-  const goBack = () => onBack(saveAndUpload());
+  const goBack = () => {
+    activity.interrupt();
+    void writeView();
+    onBack(saveAndUpload());
+  };
 
   const goToPage = (n: number) => {
     const el = scrollRef.current;

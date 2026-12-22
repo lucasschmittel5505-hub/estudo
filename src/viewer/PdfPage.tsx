@@ -9,7 +9,7 @@
  * (nada é redesenhado do começo), e a ponta provisória cobre o que falta até a caneta.
  * Ao levantar, o traço definitivo, igual ao que se via, entra na camada de traços.
  */
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { DocumentStore } from '../annotations/documentStore';
 import { eraseInkArea, hitByScribble, hitTest, isNearlyStraight, isScribble, snapLine } from '../annotations/geometry';
@@ -343,12 +343,20 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, vp, scale, size, visible, hiddenVersion]);
 
-  // Ao sair da tela: termina o que a caneta fazia e libera a memória das imagens.
+  // Ao sair da tela, termina o que a caneta fazia. É a limpeza de layout: roda antes de a
+  // sessão do PDF fechar, então o traço ainda é gravado.
   const finishRef = useRef<() => void>(() => undefined);
+  useLayoutEffect(() => {
+    const off = activity.onInterrupt(() => finishRef.current());
+    return () => {
+      off();
+      finishRef.current();
+    };
+  }, []);
+  // E libera a memória das imagens.
   useEffect(() => {
     const canvases = [markRef.current, inkRef.current, inkSharpRef.current, liveRef.current, tipRef.current];
     return () => {
-      finishRef.current();
       const img = image.current;
       if (img) {
         if (!img.mini) keepMini(doc, `${index}:${img.version}`, img.canvas);
@@ -572,8 +580,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     if (Math.hypot(p.x - g.still.x, p.y - g.still.y) <= HOLD_SLACK) return;
     g.still = p;
     g.stillSince = performance.now();
-    // Campo ainda não garantido nos ajustes guardados: ausente vale "ligado".
-    if (!g.holdTimer && (ctx.settings as { holdToStraighten?: boolean }).holdToStraighten !== false) {
+    if (!g.holdTimer && ctx.settings.holdToStraighten) {
       g.holdTimer = window.setTimeout(() => checkHold(g), HOLD_MS);
     }
   };
@@ -827,8 +834,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       const end = g.smoother.end();
       if (end) points.push({ ...toPdf(end), pressure: end.pressure });
       // Rabisco por cima de algo: apaga (como no GoodNotes).
-      if (ctx.settings.scribbleErase && isScribble(points, performance.now() - g.start)) {
-        const hit = hitByScribble(ink.forPage(index), points, 4 / scale + g.width);
+      if (ctx.settings.scribbleErase && isScribble(points, performance.now() - g.start, scale)) {
+        const hit = hitByScribble(ink.forPage(index), points, 4 / scale + g.width / 2);
         if (hit.length) {
           ink.remove(hit);
           return;
@@ -858,7 +865,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     finish(cancelled && g.kind === 'pen' && g.css.length < 3 && !g.line);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     finishRef.current = () => finish(false);
   });
   useEffect(

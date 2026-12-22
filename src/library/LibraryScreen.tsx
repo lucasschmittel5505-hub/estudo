@@ -9,6 +9,7 @@ import type { LibraryEntry, LibraryRepository } from '../repo/libraryRepository'
 import type { Services } from '../services';
 import { updateSettings, useSettings, type Settings } from '../settings/settings';
 import type { FileRef, PendingSave, RootFolder, ViewState } from '../storage/localStore';
+import { addFolderBack, removeFolder } from '../sync/folders';
 import type { OfflineFileState, OfflineLibrary, OfflineSnapshot } from '../sync/contracts';
 import { Icon } from '../ui/Icon';
 import { anchorOf, Menu, type Anchor, type MenuItem } from '../ui/Popover';
@@ -27,7 +28,6 @@ type Props = {
   place: Place;
   onPlace: (p: Place) => void;
   onOpen: (entry: PdfEntry, ctx: OpenContext) => void;
-  onNeedLogin: () => void;
   onSettings: () => void;
   /** Muda quando algo foi enviado, para atualizar a tela. */
   refreshKey: number;
@@ -76,11 +76,11 @@ const seen = new Map<string, LibraryEntry[]>();
 // ---------------------------------------------------------------- Tela
 
 export function LibraryScreen(props: Props) {
-  const { services, place, onPlace, onOpen, onNeedLogin, onSettings, refreshKey, notice, onDismissNotice } = props;
+  const { services, place, onPlace, onOpen, onSettings, refreshKey, notice, onDismissNotice } = props;
   const { repo, store } = services;
   const { sync, offline } = services;
   const settings = useSettings();
-  const state = useSyncState(services);
+  const state = useSyncState(sync);
   const kept = useOffline(services);
   const [roots, setRoots] = useState<RootFolder[] | null>(null);
   const [recents, setRecents] = useState<FileRef[]>([]);
@@ -111,7 +111,7 @@ export function LibraryScreen(props: Props) {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const connect = () => (sync ? void sync.connect() : onNeedLogin());
+  const connect = () => void sync.connect();
   const go = (p: Place) => {
     setDrawer(false);
     onPlace(p);
@@ -125,9 +125,15 @@ export function LibraryScreen(props: Props) {
   };
 
   const removeRoot = async (id: string) => {
-    await repo.removeRoot(id);
+    const refused = await removeFolder(services, id);
     await reload();
-    go({ view: 'home' });
+    if (refused) setToast(refused);
+    else go({ view: 'home' });
+  };
+
+  const addBack = async (p: PendingSave) => {
+    setToast(await addFolderBack(services, p));
+    await reload();
   };
 
   const addFolder = () => {
@@ -162,8 +168,9 @@ export function LibraryScreen(props: Props) {
     <SyncLine
       state={state}
       failed={pending.filter((p) => p.status === 'error')}
-      onSync={() => void (sync ? sync.syncNow() : services.saver.flushAll()).then(reload)}
+      onSync={() => void sync.syncNow().then(reload)}
       onConnect={connect}
+      onAddBack={(p) => void addBack(p)}
     />
   );
 
@@ -598,7 +605,7 @@ type ShelfContext = {
   pendingIds: Set<string>;
   settings: Settings;
   kept: OfflineSnapshot;
-  offline: OfflineLibrary | undefined;
+  offline: OfflineLibrary;
   canOpen: (id: string) => boolean;
   open: (item: Item) => void;
   toggleFavorite: (item: Item) => void;
@@ -610,12 +617,10 @@ type Items = (MenuItem | 'divider')[];
 function folderItems({ offline, kept, removeRoot }: ShelfContext, trail: Crumb[]): Items {
   const here = trail[trail.length - 1];
   const items: Items = [];
-  if (offline) {
-    if (trail.slice(0, -1).some((c) => kept.pinnedFolders.has(c.id)))
-      items.push({ label: 'Guardada com a pasta de cima', icon: 'on-device', disabled: true, onSelect: () => undefined });
-    else if (kept.pinnedFolders.has(here.id)) items.push({ label: `Não manter no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFolder(here.id) });
-    else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFolder(here) });
-  }
+  if (trail.slice(0, -1).some((c) => kept.pinnedFolders.has(c.id)))
+    items.push({ label: 'Guardada com a pasta de cima', icon: 'on-device', disabled: true, onSelect: () => undefined });
+  else if (kept.pinnedFolders.has(here.id)) items.push({ label: `Não manter no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFolder(here.id) });
+  else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFolder(here) });
   if (trail.length === 1) items.push('divider', { label: 'Tirar do app', icon: 'minus', danger: true, onSelect: () => removeRoot(here.id) });
   return items;
 }
@@ -690,12 +695,10 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
           : `Alterado ${when(entry.modifiedTime)}`;
 
   const items: Items = [{ label: fav ? 'Tirar dos favoritos' : 'Favoritar', icon: 'star', onSelect: () => shelf.toggleFavorite(item) }];
-  if (offline) {
-    const byFolder = kept.pinnedFolders.has(entry.parentId) || (!!ctx.rootId && kept.pinnedFolders.has(ctx.rootId));
-    if (kept.pinnedFiles.has(entry.id)) items.push({ label: `Não manter no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFile(entry.id) });
-    else if (byFolder) items.push({ label: 'Guardado com a pasta', icon: 'on-device', disabled: true, onSelect: () => undefined });
-    else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFile({ id: entry.id, name: entry.name }) });
-  }
+  const byFolder = kept.pinnedFolders.has(entry.parentId) || (!!ctx.rootId && kept.pinnedFolders.has(ctx.rootId));
+  if (kept.pinnedFiles.has(entry.id)) items.push({ label: `Não manter no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFile(entry.id) });
+  else if (byFolder) items.push({ label: 'Guardado com a pasta', icon: 'on-device', disabled: true, onSelect: () => undefined });
+  else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFile({ id: entry.id, name: entry.name }) });
 
   return (
     <div className={`${list ? 'pdf-row' : 'pdf-card'}${shelf.canOpen(entry.id) ? '' : ' away'}`}>

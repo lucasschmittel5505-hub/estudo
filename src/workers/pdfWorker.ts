@@ -13,8 +13,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const res: WorkerResponse = { id: req.id, ok: true, extracted: result };
       self.postMessage(res);
     } else {
-      const { bytes, pageCount } = await applyChanges(req.bytes, req.upserts, req.deletes);
-      const res: WorkerResponse = { id: req.id, ok: true, bytes, pageCount };
+      const { bytes, pageCount, missing } = await applyChanges(req.bytes, req.upserts, req.deletes);
+      const res: WorkerResponse = { id: req.id, ok: true, bytes, pageCount, missing };
       (self as unknown as Worker).postMessage(res, [bytes.buffer]);
     }
   } catch (err) {

@@ -214,7 +214,6 @@ export class DocumentStore {
         this.undoStack.push({ removed, added });
         if (this.undoStack.length > 200) this.undoStack.shift();
         this.redoStack = [];
-        this.notify([]);
         // Avisa os botões de desfazer e refazer (as páginas já estão desenhadas).
         this.notify([]);
       },

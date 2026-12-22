@@ -1424,7 +1424,7 @@ input[type='range'] {
   display: grid;
   place-items: center;
   min-width: 44px;
-  height: 42px;
+  height: 44px;
   padding: 0 12px;
 }
 
@@ -1556,13 +1556,9 @@ input[type='range'] {
     width: 44px;
   }
 
-  .editor-bar .icon-button {
-    width: 40px;
-  }
-
   .status {
     justify-content: center;
-    min-width: 34px;
+    min-width: 44px;
     padding: 0;
   }
 }

@@ -283,7 +283,177 @@ describe('versão nova do Drive', () => {
   });
 });
 
+describe('versão nova e envio ao mesmo tempo', () => {
+  it('envio durante o preparo da versão nova: descarta a preparada, nada some nem regride', async () => {
+    const { s, ink } = await opened();
+    const theirs = makeInk(1);
+    const mine = makeInk(0);
+    await other([theirs]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let waiting = false;
+    extract = async (b) => {
+      if (!waiting) {
+        waiting = true;
+        await gate;
+      }
+      return extractAnnotations(b);
+    };
+    const refreshing = s.refresh();
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    ink.add(mine);
+    await s.upload();
+    release();
+    await refreshing;
+    expect(ids(...ink.all())).toEqual(ids(theirs, mine));
+    expect((await store.getFileMeta('pdf1'))!.modifiedTime).toBe(drive.files.get('pdf1')!.meta.modifiedTime);
+    drive.offline = true;
+    restart();
+    expect(ids(...(await opened()).ink.all())).toEqual(ids(theirs, mine));
+  });
+
+  it('envio que termina enquanto o PDF ainda abre: apagar depois vale', async () => {
+    const a = makeInk(0);
+    const first = await opened();
+    first.ink.add(a);
+    await first.s.saveLocal();
+    restart();
+    const { load } = viewer;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let loading = false;
+    viewer.load = async (b) => {
+      loading = true;
+      await gate;
+      return load(b);
+    };
+    try {
+      const s = open();
+      await vi.waitFor(() => expect(loading).toBe(true));
+      await saver.flush('pdf1');
+      release();
+      await s.ready;
+      s.getState().loaded!.ink.remove([a.id]);
+      await s.sync();
+      await s.refresh();
+      expect(s.getState().loaded!.ink.all()).toEqual([]);
+      expect(await inDrive()).toEqual([]);
+    } finally {
+      viewer.load = load;
+    }
+  });
+
+  it('sem mudança no Drive, a consulta não baixa nada', async () => {
+    const { s } = await opened();
+    drive.calls = [];
+    await s.refresh();
+    expect(drive.calls).toEqual(['get:pdf1']);
+  });
+});
+
+it('grifo de outro programa: apagar, desfazer e apagar de novo, enviando a cada vez', async () => {
+  const d = await PDFDocument.load(drive.files.get('pdf1')!.bytes);
+  const annot = { Type: 'Annot', Subtype: 'Highlight', Rect: [10, 10, 100, 30], QuadPoints: [10, 30, 100, 30, 10, 10, 100, 10], C: [1, 1, 0], F: 4 };
+  d.getPage(0).node.addAnnot(d.context.register(d.context.obj(annot)));
+  drive.touchRemotely('pdf1', await d.save());
+  const { s, ink } = await opened();
+  const { id } = ink.all()[0];
+  ink.remove([id]);
+  await s.upload();
+  expect(await inDrive()).toEqual([]);
+  ink.undo();
+  await s.upload();
+  expect(await inDrive()).toEqual([id]);
+  ink.remove([id]);
+  await s.upload();
+  expect(await inDrive()).toEqual([]);
+});
+
+describe('erros do Drive', () => {
+  const errors: [number, string, RegExp][] = [
+    [404, 'error', /não existe mais/],
+    [403, 'error', /não deixa/],
+    [401, 'error', /Google/],
+    [429, 'local', /tente de novo/],
+    [500, 'local', /tente de novo/],
+  ];
+
+  it.each(errors)('%i ao enviar: a anotação fica no aparelho e vai quando o erro passa', async (status, kind) => {
+    const { s, ink } = await opened();
+    const a = makeInk(0);
+    ink.add(a);
+    drive.failWith.set('*', { status });
+    expect((await s.upload())?.kind).toBe('error');
+    expect(s.getState().status.kind).toBe(kind);
+    expect((await store.getPending('pdf1'))?.upserts).toEqual([a]);
+    drive.failWith.clear();
+    await s.upload();
+    expect(await inDrive()).toEqual(ids(a));
+  });
+
+  it.each(errors)('%i ao abrir: explica se não está guardado; se está, abre do mesmo jeito', async (status, _kind, message) => {
+    drive.failWith.set('*', { status });
+    const s = open();
+    await s.ready;
+    expect(s.getState().loadError).toMatch(message);
+    drive.failWith.clear();
+    await opened();
+    drive.failWith.set('*', { status });
+    restart();
+    expect((await opened()).s.getState().loadError).toBeNull();
+  });
+});
+
+describe('PDF que perdeu páginas', () => {
+  it('sem a versão antiga guardada: abre só para ler e mantém a anotação pendente', async () => {
+    const late = makeInk(1);
+    const first = await opened();
+    first.ink.add(late);
+    await first.s.saveLocal();
+    drive.touchRemotely('pdf1', await makePdf(1));
+    await store.deleteCached(['pdf1']);
+    restart();
+    const { s } = await opened();
+    expect(s.getState().readOnly).toMatch(/perdeu páginas/);
+    expect((await store.getPending('pdf1'))?.upserts).toEqual([late]);
+    expect(drive.calls.some((c) => c.startsWith('update') || c.startsWith('create'))).toBe(false);
+  });
+});
+
 describe('PDF que não aceita gravação', () => {
+  it('protegido de verdade: abre para leitura e o Drive não é tocado', async () => {
+    const d = await PDFDocument.create();
+    d.addPage();
+    d.context.trailerInfo.Encrypt = d.context.register(d.context.obj({ Filter: 'Standard' }));
+    drive.touchRemotely('pdf1', await d.save({ useObjectStreams: false }));
+    const { load } = viewer;
+    viewer.load = async () => ({ pages: 1, destroyed: false }); // o pdf.js abre estes
+    try {
+      const { s, ink } = await opened();
+      expect(s.getState().readOnly).toMatch(/protegido/);
+      ink.add(makeInk(0));
+      await s.upload();
+      expect(s.getState().status).toMatchObject({ kind: 'error', message: expect.stringMatching(/protegido/) });
+      expect(drive.calls.some((c) => c.startsWith('update'))).toBe(false);
+    } finally {
+      viewer.load = load;
+    }
+  });
+
+  it('danificado: explica em vez de abrir', async () => {
+    const { load } = viewer;
+    viewer.load = async () => {
+      throw Object.assign(new Error('Invalid PDF structure.'), { name: 'InvalidPDFException' });
+    };
+    try {
+      const s = open();
+      await s.ready;
+      expect(s.getState().loadError).toMatch(/danificado/);
+    } finally {
+      viewer.load = load;
+    }
+  });
+
   it('abre para leitura, com o motivo', async () => {
     extract = async () => {
       throw new ProtectedPdfError();

@@ -23,6 +23,7 @@ let settleTimer: ReturnType<typeof setTimeout> | undefined;
 const settleListeners = new Set<Fn>();
 const penListeners = new Set<(down: boolean) => void>();
 const cancelListeners = new Set<Fn>();
+const interruptListeners = new Set<Fn>();
 
 const busy = () => penDown || pinching || performance.now() - lastPenUp < REST_MS;
 
@@ -92,6 +93,12 @@ export const activity = {
   onPen(fn: (down: boolean) => void) {
     penListeners.add(fn);
     return () => void penListeners.delete(fn);
+  },
+  /** Sair do PDF ou do app: encerra (e guarda) o gesto em andamento. */
+  interrupt: () => interruptListeners.forEach((fn) => fn()),
+  onInterrupt(fn: Fn) {
+    interruptListeners.add(fn);
+    return () => void interruptListeners.delete(fn);
   },
   /** A pinça tomou o gesto de quem desenhava com o dedo. */
   cancelFinger: () => cancelListeners.forEach((fn) => fn()),

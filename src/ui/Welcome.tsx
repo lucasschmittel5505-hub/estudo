@@ -18,14 +18,10 @@ function TitlePage({ children }: { children: ReactNode }) {
   );
 }
 
-export function LoginScreen({ message, expired }: { message: string | null; expired: boolean }) {
+export function LoginScreen({ message }: { message: string | null }) {
   return (
     <TitlePage>
-      <p className="lead">
-        {expired
-          ? 'Entre de novo no Google para continuar. Nenhuma anotação se perdeu.'
-          : 'Leia, grife e escreva nos PDFs do seu Google Drive, com ou sem internet.'}
-      </p>
+      <p className="lead">Leia, grife e escreva nos PDFs do seu Google Drive, com ou sem internet.</p>
       {message && <p className="error-text">{message}</p>}
       <button className="button primary big" onClick={() => void startLogin()}>
         Entrar com o Google

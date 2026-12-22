@@ -11,6 +11,14 @@ export class TrashedError extends Error {
   }
 }
 
+/** Há anotações de páginas que não existem mais no PDF, e a versão antiga não está guardada. */
+export class MissingPagesError extends Error {
+  constructor() {
+    super('Este PDF perdeu páginas que têm anotações suas. Elas continuam guardadas neste aparelho; restaure a versão anterior no Drive para enviar.');
+    this.name = 'MissingPagesError';
+  }
+}
+
 /**
  * auth: falta entrar no Google; offline: sem internet; retry: vale tentar de novo sozinho;
  * permanent: só adianta tentar depois que o usuário resolver algo.
@@ -18,7 +26,7 @@ export class TrashedError extends Error {
 export type ErrorKind = 'auth' | 'offline' | 'retry' | 'permanent';
 
 /** Erros que continuam iguais se tentar de novo (nomes, porque alguns vêm do worker). */
-const PERMANENT = new Set(['ProtectedPdfError', 'UnreadablePdfError', 'TrashedError', 'OutOfScopeError']);
+const PERMANENT = new Set(['ProtectedPdfError', 'UnreadablePdfError', 'TrashedError', 'OutOfScopeError', 'MissingPagesError', 'InvalidPDFException', 'PasswordException']);
 
 export function errorKind(err: unknown): ErrorKind {
   if (err instanceof AuthError) return 'auth';
@@ -42,5 +50,18 @@ export function friendlyMessage(err: unknown): string {
     if (err.status === 403 && kind === 'permanent') return 'O Google não deixa alterar este PDF. As anotações continuam guardadas neste aparelho.';
     if (kind === 'retry') return 'O Google Drive não respondeu direito. O app tenta de novo sozinho.';
   }
+  if (err instanceof Error && err.name === 'InvalidPDFException') return 'Este arquivo está danificado ou não é um PDF.';
+  if (err instanceof Error && err.name === 'PasswordException') return 'Este PDF pede uma senha, e o app não abre PDFs com senha.';
   return err instanceof Error ? err.message : String(err);
+}
+
+/** O mesmo, para quando o PDF não abriu. */
+export function openMessage(err: unknown): string {
+  const kind = errorKind(err);
+  if (kind === 'auth' || kind === 'offline') return 'Este PDF ainda não está guardado neste aparelho. Conecte à internet e ao Google para abrir.';
+  if (err instanceof DriveHttpError && err.status === 404) return 'Este PDF não existe mais no Drive.';
+  if (err instanceof DriveHttpError && kind === 'permanent') return 'O Google não deixa abrir este PDF.';
+  if (err instanceof TrashedError) return 'Este PDF está na lixeira do Drive.';
+  if (kind === 'retry') return 'Não deu para abrir este PDF agora. Volte e tente de novo em instantes.';
+  return friendlyMessage(err);
 }

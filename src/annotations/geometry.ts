@@ -4,6 +4,7 @@
  */
 import {
   annotationBounds,
+  boundsOfPoints,
   type Annotation,
   type Bounds,
   type InkAnnotation,
@@ -126,57 +127,120 @@ export function eraseInkArea(a: InkAnnotation, center: Pt, radius: number, newId
   return pieces.filter((pts) => pts.length >= 2).map((points) => ({ ...a, id: newId(), points }));
 }
 
+/** Idas e voltas mínimas de um rabisco de apagar (um "m" tem 5 ou 6). */
+const SCRIBBLE_PASSES = 7;
+/** Comprimento mínimo de cada passada, em pixels da tela. */
+const SCRIBBLE_LENGTH = 24;
+/** Quanto cada passada pode se afastar da anterior: parte do comprimento e pixels da tela. */
+const SCRIBBLE_DRIFT = 0.09;
+const SCRIBBLE_GAP = 6;
+/** Tempo máximo por passada. */
+const SCRIBBLE_PASS_MS = 300;
+/** Parte do que está embaixo que o rabisco precisa cobrir. */
+const COVER_INK = 0.6;
+const COVER_HIGHLIGHT = 0.4;
+
 /**
- * Rabisco de apagar: vai e volta várias vezes, rápido, num espaço pequeno.
- * Retorna true se o traço parece um rabisco (zigue-zague), não escrita.
+ * Rabisco de apagar: muitas idas e voltas longas, retas, parecidas e quase umas sobre
+ * as outras. Escrita ("m", "ww", "minimum") também vai e volta, mas anda para o lado a
+ * cada perna da letra. Na dúvida, é escrita: um traço a mais se desfaz, letra apagada irrita.
+ * scale: pixels da tela por ponto do PDF.
  */
-export function isScribble(points: Pt[], durationMs: number): boolean {
-  if (points.length < 8 || durationMs > 1800) return false;
+export function isScribble(points: Pt[], durationMs: number, scale: number): boolean {
+  if (points.length < 8) return false;
+  // Direção das passadas: média dos trechos, com ida e volta valendo a mesma (ângulo dobrado).
+  let c = 0;
+  let s = 0;
   let length = 0;
-  for (let i = 1; i < points.length; i++) length += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
-  const [x0, y0, x1, y1] = annotationBoundsOfPts(points);
-  const w = x1 - x0;
-  const h = y1 - y0;
-  const major = Math.max(w, h);
-  if (major < 6) return false;
-  // Conta inversões de direção no eixo principal do rabisco.
-  const horizontal = w >= h;
-  let reversals = 0;
-  let lastSign = 0;
-  let acc = 0;
   for (let i = 1; i < points.length; i++) {
-    const d = horizontal ? points[i].x - points[i - 1].x : points[i].y - points[i - 1].y;
-    acc += d;
-    if (Math.abs(acc) < major * 0.15) continue;
-    const sign = Math.sign(acc);
-    if (lastSign !== 0 && sign !== lastSign) reversals++;
-    lastSign = sign;
-    acc = 0;
+    const dx = points[i].x - points[i - 1].x;
+    const dy = points[i].y - points[i - 1].y;
+    const d = Math.hypot(dx, dy);
+    if (!d) continue;
+    c += (dx * dx - dy * dy) / d;
+    s += (2 * dx * dy) / d;
+    length += d;
   }
-  return reversals >= 4 && length > major * 3.5;
+  const angle = Math.atan2(s, c) / 2;
+  const ux = Math.cos(angle);
+  const uy = Math.sin(angle);
+  const along = points.map((p) => p.x * ux + p.y * uy);
+  const across = points.map((p) => p.y * ux - p.x * uy);
+  const range = (v: number[]) => v.reduce((m, x) => Math.max(m, x), -Infinity) - v.reduce((m, x) => Math.min(m, x), Infinity);
+  const extent = range(along);
+
+  // Passadas: de um ponto de virada ao outro (tremido pequeno não é virada).
+  const slack = extent * 0.2;
+  const passes: number[] = [];
+  let turn = along[0];
+  let peak = along[0];
+  let dir = 0;
+  for (const v of along) {
+    if (!dir) {
+      if (Math.abs(v - turn) > slack) {
+        dir = Math.sign(v - turn);
+        peak = v;
+      }
+    } else if ((v - peak) * dir > 0) peak = v;
+    else if ((peak - v) * dir > slack) {
+      passes.push(Math.abs(peak - turn));
+      turn = peak;
+      peak = v;
+      dir = -dir;
+    }
+  }
+  if (dir) passes.push(Math.abs(peak - turn));
+
+  const typical = [...passes].sort((a, b) => a - b)[passes.length >> 1] ?? 0;
+  const long = passes.filter((l) => l >= typical * 0.6).length;
+  const drift = range(across) / long;
+  return (
+    long >= SCRIBBLE_PASSES &&
+    long >= passes.length * 0.8 &&
+    typical * scale >= SCRIBBLE_LENGTH &&
+    extent <= typical * 1.7 &&
+    drift <= typical * SCRIBBLE_DRIFT &&
+    drift * scale <= SCRIBBLE_GAP &&
+    length <= passes.reduce((sum, l) => sum + l, 0) * 1.25 &&
+    durationMs <= passes.length * SCRIBBLE_PASS_MS
+  );
 }
 
-function annotationBoundsOfPts(points: Pt[]): Bounds {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const p of points) {
-    minX = Math.min(minX, p.x);
-    minY = Math.min(minY, p.y);
-    maxX = Math.max(maxX, p.x);
-    maxY = Math.max(maxY, p.y);
+/** Pontos espalhados pela anotação, para medir quanto dela foi coberta. */
+function samples(a: Annotation, step: number): Pt[] {
+  const out: Pt[] = [];
+  if (a.kind === 'highlight') {
+    for (const [x0, y0, x1, y1] of a.rects) {
+      const nx = Math.min(60, Math.max(1, Math.ceil((x1 - x0) / step)));
+      const ny = Math.min(8, Math.max(1, Math.ceil((y1 - y0) / step)));
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) out.push({ x: x0 + ((x1 - x0) * (i + 0.5)) / nx, y: y0 + ((y1 - y0) * (j + 0.5)) / ny });
+    }
+    return out;
   }
-  return [minX, minY, maxX, maxY];
+  const { paths, closed } = annotationLines(a);
+  for (const path of paths) {
+    out.push(path[0]);
+    for (let i = 1; i < path.length + (closed ? 1 : 0); i++) {
+      const p = path[i - 1];
+      const q = path[i % path.length];
+      const n = Math.min(200, Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / step));
+      for (let k = 1; k <= n; k++) out.push({ x: p.x + ((q.x - p.x) * k) / n, y: p.y + ((q.y - p.y) * k) / n });
+    }
+  }
+  return out;
 }
 
-/** Anotações atingidas por um rabisco de apagar. */
+/** Anotações que o rabisco cobriu de verdade: encostar ou cruzar não basta. */
 export function hitByScribble(annotations: Annotation[], scribble: Pt[], tolerance: number): string[] {
+  const area = boundsOfPoints(scribble, tolerance);
   return annotations
     .filter((a) => {
-      let hits = 0;
-      for (const p of scribble) if (hitTest(a, p, tolerance)) hits++;
-      return hits >= Math.max(2, scribble.length * 0.08);
+      const b = annotationBounds(a);
+      if (b[0] > area[2] || b[2] < area[0] || b[1] > area[3] || b[3] < area[1]) return false;
+      const reach = tolerance + (a.kind === 'highlight' ? 0 : annotationLines(a).reach);
+      const pts = samples(a, tolerance);
+      const covered = pts.filter((p) => inBounds(p, area, reach) && distToPolyline(p, scribble) <= reach).length;
+      return covered >= pts.length * (a.kind === 'highlight' ? COVER_HIGHLIGHT : COVER_INK);
     })
     .map((a) => a.id);
 }

@@ -167,7 +167,8 @@ export function GoToPage({ count, current, onGo, onCancel }: GoToProps) {
       className="goto"
       onSubmit={(e) => {
         e.preventDefault();
-        const n = Number(value);
+        const n = parseFloat(value);
+        // Campo vazio: não vai a lugar nenhum.
         if (Number.isFinite(n)) onGo(Math.round(n) - 1);
       }}
     >

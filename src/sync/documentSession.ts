@@ -12,7 +12,7 @@ import { AUTOSAVE_MS, UPLOAD_IDLE_MS } from '../config';
 import type { LibraryRepository, OpenedPdf } from '../repo/libraryRepository';
 import type { LocalStore, PendingSave } from '../storage/localStore';
 import { activity } from '../viewer/activity';
-import { errorKind, friendlyMessage } from './errors';
+import { errorKind, friendlyMessage, openMessage } from './errors';
 import type { FlushResult, SaveService, SaveTarget } from './saveService';
 
 export type SaveStatus =
@@ -62,6 +62,8 @@ export type OpenSession = {
   isQuiet(): boolean;
   saveLocal(): Promise<void>;
   sync(): Promise<unknown>;
+  /** Busca a versão mais nova do Drive, se houver (sem mudança, só pergunta). */
+  refresh(): Promise<void>;
 };
 
 /** Sem mudanças por este tempo (e sem gesto), dá para trocar o PDF sem atrapalhar. */
@@ -94,7 +96,7 @@ export class DocumentSession<Doc> implements OpenSession {
   private lastChangeAt = 0;
   private uploading: Promise<FlushResult | null> | null = null;
   private refreshing: Promise<void> | null = null;
-  /** Envios confirmados antes de as anotações do arquivo serem lidas. */
+  /** Avisos de envio que chegaram antes de as anotações do arquivo serem lidas. */
   private early: (() => void)[] = [];
   private closed = false;
   private stops: (() => void)[] = [];
@@ -150,40 +152,44 @@ export class DocumentSession<Doc> implements OpenSession {
         const pending = await store.getPending(this.id);
         local = { pdf: await repo.open(this.id), pending };
       }
-      const { pdf, pending } = local;
+      const { pdf } = local;
+      let { pending } = local;
+      let blocked: string | null = null;
       const doc = await viewer.load(pdf.bytes);
       const sizes = await this.sizesOf(doc, pdf);
       if (this.closed) return viewer.destroy(doc);
 
       if (pending?.pageCount !== undefined && pending.pageCount !== sizes.length) {
         // O arquivo mudou de páginas desde estas anotações: primeiro elas vão para a cópia de conflito.
-        viewer.destroy(doc);
         const res = await this.d.saver.flush(this.id);
-        if (res.kind === 'error') throw new Error(`Há anotações deste PDF esperando para ir ao Drive. ${friendlyMessage(res.error)}`);
         if (res.kind === 'conflict') this.set({ status: { kind: 'conflict', name: res.file.name } });
-        return this.open();
+        if (res.kind !== 'error') {
+          viewer.destroy(doc);
+          return this.open();
+        }
+        // Ainda não foram: dá para ler, mas não para escrever por cima delas.
+        blocked = `Este PDF mudou de páginas e há anotações suas esperando para ir ao Drive. ${friendlyMessage(res.error)}`;
+        pending = undefined;
       }
 
-      this.target = {
-        fileId: this.id,
-        name: pdf.name,
-        parentId: pdf.parentId,
-        baseModifiedTime: pending?.baseModifiedTime ?? pdf.modifiedTime,
-        pageCount: sizes.length,
-      };
+      if (!blocked) {
+        this.target = {
+          fileId: this.id,
+          name: pdf.name,
+          parentId: pdf.parentId,
+          baseModifiedTime: pending?.baseModifiedTime ?? pdf.modifiedTime,
+          pageCount: sizes.length,
+        };
+      }
       this.remoteVersion = pdf.modifiedTime;
       if (pending) this.knownDrafts.add(pending.revision);
       const ink = new DocumentStore([], false);
       this.stops.push(ink.subscribe(() => this.onChange()));
-      this.set({ loaded: { doc, sizes, ink } });
+      this.set({ loaded: { doc, sizes, ink }, ...(blocked ? { readOnly: blocked, status: { kind: 'error', message: blocked, needsLogin: false } } : {}) });
       void this.settleSizes(doc, sizes, pdf);
       await this.readAnnotations(doc, ink, pdf.bytes, pending);
     } catch (err) {
-      this.set({
-        loadError: errorKind(err) === 'auth' || errorKind(err) === 'offline'
-          ? 'Este PDF ainda não está guardado neste aparelho. Conecte à internet e ao Google para abrir.'
-          : friendlyMessage(err),
-      });
+      this.set({ loadError: openMessage(err) });
     }
   }
 
@@ -304,10 +310,13 @@ export class DocumentSession<Doc> implements OpenSession {
   }
 
   private onSending(fileId: string, sent: Changes) {
+    if (!this.target && fileId === this.id) return void this.early.push(() => this.onSending(fileId, sent));
     if (fileId === this.target?.fileId) this.ink?.markSending(sent);
   }
 
   private onSent(fileId: string, res: FlushResult) {
+    // O PDF ainda está abrindo: o aviso vale depois que as anotações forem lidas.
+    if (!this.target && fileId === this.id) return void this.early.push(() => this.onSent(fileId, res));
     if (!this.target || fileId !== this.target.fileId) return;
     if (res.kind === 'error') {
       const kind = errorKind(res.error);
@@ -360,15 +369,22 @@ export class DocumentSession<Doc> implements OpenSession {
   }
 
   private async doRefresh() {
-    const { repo, store, viewer } = this.d;
+    // Se algo for enviado durante o preparo, o que foi preparado já é velho: recomeça.
+    for (let i = 0; i < 5; i++) if (await this.tryRefresh()) return;
+  }
+
+  /** false = a versão preparada ficou velha no meio e foi descartada. */
+  private async tryRefresh(): Promise<boolean> {
+    const { repo, store, viewer, saver } = this.d;
     const ink = this.ink;
-    if (!this.target || !ink?.complete) return;
-    const fileId = this.target.fileId;
+    if (!this.target || !ink?.complete) return true;
+    const { fileId, baseModifiedTime: base } = this.target;
     const meta = await repo.peek(fileId);
-    if (this.closed || meta.modifiedTime === this.remoteVersion) return;
+    if (this.closed || meta.modifiedTime === this.remoteVersion) return true;
 
     // Depois de um envio que juntou mudanças, a versão nova já está no aparelho.
-    const saved = (await store.getFileMeta(fileId))?.modifiedTime === meta.modifiedTime ? await store.getCachedFile(fileId) : undefined;
+    const cached = (await store.getFileMeta(fileId))?.modifiedTime;
+    const saved = cached === meta.modifiedTime ? await store.getCachedFile(fileId) : undefined;
     const pdf: OpenedPdf = saved
       ? { id: fileId, name: meta.name, parentId: meta.parents?.[0] ?? '', modifiedTime: saved.modifiedTime, bytes: saved.bytes, fromCache: true }
       : await repo.download(meta);
@@ -382,15 +398,16 @@ export class DocumentSession<Doc> implements OpenSession {
         while (!this.closed && !this.isQuiet()) await sleep(Math.min(250, this.d.quietMs ?? 250));
         await this.saveLocal();
         await this.d.beforeSwap?.();
-        if (this.closed) return;
-        if (this.isQuiet() && ink.revision === this.savedRevision) break;
+        if (this.closed || this.target.fileId !== fileId) return true; // fechou ou virou cópia de conflito
+        if (this.target.baseModifiedTime !== base) return false;
+        if (saver.isSending(fileId)) await sleep(50);
+        else if (this.isQuiet() && ink.revision === this.savedRevision) break;
       }
       const old = this.state.loaded!;
-      if (this.target.fileId !== fileId) return; // virou cópia de conflito no meio
       if (sizes.length !== old.sizes.length && !isEmpty(ink.changes())) {
         // As anotações daqui cairiam na página errada: o próximo envio cria a cópia de conflito.
         this.scheduleUpload();
-        return;
+        return true;
       }
       // Daqui até o fim da troca não há espera: nenhum traço pode entrar no meio.
       swapped = true;
@@ -402,11 +419,12 @@ export class DocumentSession<Doc> implements OpenSession {
       const pendingLeft = !isEmpty(ink.changes());
       this.savedRevision = pendingLeft ? -1 : ink.revision;
       this.set({ loaded: { doc, sizes, ink }, hiddenVersion: this.state.hiddenVersion + 1 });
-      if (!saved) await repo.keep({ ...pdf, pageSizes: sizes });
+      if (!saved) await repo.keep({ ...pdf, pageSizes: sizes }, cached);
       else await store.patchFileMeta(fileId, { pageSizes: sizes });
       await this.saveLocal();
       // Só depois de a tela já estar mostrando o novo.
       setTimeout(() => viewer.destroy(old.doc), 1500);
+      return true;
     } finally {
       if (!swapped) viewer.destroy(doc);
     }

@@ -15,7 +15,7 @@ import type { ApplyResult, DeleteRef, ExtractedAnnotation } from '../annotations
 import type { DriveClient, DriveFile } from '../drive/driveClient';
 import type { ScopeGuard } from '../repo/scopeGuard';
 import type { LocalStore, PendingSave } from '../storage/localStore';
-import { errorKind, friendlyMessage, TrashedError } from './errors';
+import { errorKind, friendlyMessage, MissingPagesError, TrashedError } from './errors';
 
 export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string; pageCount?: number };
 
@@ -67,6 +67,22 @@ export class SaveService {
     return () => this.watchers.delete(watcher);
   }
 
+  /** Um aviso que falhe não pode travar os próximos envios. */
+  private tell(notify: (w: SaveWatcher) => void) {
+    for (const w of this.watchers) {
+      try {
+        notify(w);
+      } catch (err) {
+        console.error('Falha ao avisar sobre um envio', err);
+      }
+    }
+  }
+
+  /** Este arquivo está sendo enviado (ou na fila). */
+  isSending(fileId: string): boolean {
+    return this.locks.has(fileId);
+  }
+
   /** Há algum envio em andamento. */
   get active(): boolean {
     return this.locks.size > 0;
@@ -111,7 +127,7 @@ export class SaveService {
     const run = previous.then(async () => {
       const result = await this.doFlush(fileId);
       if (this.locks.get(fileId) === run) this.locks.delete(fileId);
-      this.watchers.forEach((w) => w.done?.(fileId, result));
+      this.tell((w) => w.done?.(fileId, result));
       return result;
     });
     this.locks.set(fileId, run);
@@ -151,7 +167,7 @@ export class SaveService {
         const pending = await this.take(fileId);
         if (!pending) return { kind: 'nothing' };
         const sent: Sent = { upserts: pending.upserts, deletes: pending.deletes, revision: pending.revision };
-        this.watchers.forEach((w) => w.sending?.(fileId, sent));
+        this.tell((w) => w.sending?.(fileId, sent));
 
         const result = await this.send(fileId, pending, sent, remote);
         if (result) return result;
@@ -173,12 +189,15 @@ export class SaveService {
     const changedRemotely = remote.modifiedTime !== pending.baseModifiedTime;
     // Sempre a versão mais nova do Drive (do aparelho, se for a mesma).
     const latest = (await this.cachedVersion(fileId, remote.modifiedTime)) ?? (await this.drive.download(fileId));
-    const { bytes, pageCount } = await this.engine.apply(latest, pending.upserts, pending.deletes);
+    const { bytes, pageCount, missing } = await this.engine.apply(latest, pending.upserts, pending.deletes);
 
-    if (changedRemotely && pending.pageCount !== undefined && pageCount !== pending.pageCount) {
+    if (missing || (changedRemotely && pending.pageCount !== undefined && pageCount !== pending.pageCount)) {
       // Páginas incluídas ou tiradas em outro lugar: as anotações cairiam na página errada.
       const base = await this.cachedVersion(fileId, pending.baseModifiedTime);
-      const copyBytes = base ? (await this.engine.apply(base, pending.upserts, pending.deletes)).bytes : bytes;
+      const onBase = base && (await this.engine.apply(base, pending.upserts, pending.deletes));
+      // Nunca dá por enviado o que não coube em página nenhuma.
+      if (onBase ? onBase.missing : missing) throw new MissingPagesError();
+      const copyBytes = onBase ? onBase.bytes : bytes;
       const copy = await this.drive.createFile(conflictName(pending.name), pending.parentId, copyBytes);
       // O que mudou durante o envio segue para a cópia.
       await this.store.movePending(fileId, (p) =>

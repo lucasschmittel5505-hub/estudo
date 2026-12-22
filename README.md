@@ -3,15 +3,14 @@
 Leitor e caderno de PDFs de estudo para iPad e iPhone, ligado ao Google Drive.
 Roda no Safari como app da tela de início (PWA), sem custo.
 
-## Etapas
+## O que o app faz
 
-1. **Leitor + Drive + salvar ao fechar** (atual): biblioteca espelhando as pastas
-   escolhidas, rolagem contínua, zoom com pinça, última página lembrada, caneta
-   simples de teste; ao sair do PDF ou do app, os traços entram no PDF original
-   como anotações editáveis.
-2. Anotação completa (cores, marca-texto, lápis, borracha, laço, texto, formas, apagar riscando).
-3. Sincronização contínua.
-4. Modo offline e conflitos.
+- Ler: rolagem contínua, pinça, tela cheia com um toque do dedo, última posição lembrada.
+- Escrever, grifar (por palavra) e apagar com o Apple Pencil; segurar a caneta endireita a linha.
+- Funcionar sem internet: todo PDF aberto fica no aparelho, e dá para marcar pastas e PDFs com "Manter no iPad".
+- Sincronizar sozinho com o Drive quando há internet e o app está aberto, juntando mudanças de outros aparelhos.
+
+Visual: ver `docs/identidade.md`.
 
 ## Regras fixas
 

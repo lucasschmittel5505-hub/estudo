@@ -84,12 +84,10 @@ export default function App() {
     setCurrent(null);
   }, []);
 
-  const connect = useCallback(() => void services?.sync.connect(), [services]);
-
   // Sem o armazenamento do aparelho nada funciona: a tela de erro oferece recarregar.
   if (failed) throw failed;
   if (!isConfigured() && !demo) return <SetupScreen />;
-  if (!entered) return <LoginScreen message={loginMessage} expired={false} />;
+  if (!entered) return <LoginScreen message={loginMessage} />;
   const spinner = (
     <div className="center-message full">
       <div className="spinner" />
@@ -120,7 +118,6 @@ export default function App() {
         <ReaderScreen
           key={current.entry.id}
           entry={current.entry}
-          path={current.ctx.path}
           services={services}
           onBack={back}
           onSettings={() => setSettingsOpen(true)}
@@ -136,7 +133,6 @@ export default function App() {
         place={place}
         onPlace={setPlace}
         onOpen={open}
-        onNeedLogin={connect}
         onSettings={() => setSettingsOpen(true)}
         refreshKey={refreshKey}
         notice={notice}
