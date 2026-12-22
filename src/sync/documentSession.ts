@@ -8,12 +8,13 @@
  */
 import { DocumentStore, type Changes } from '../annotations/documentStore';
 import type { ExtractedAnnotation } from '../annotations/pdfAnnotations';
-import { AUTOSAVE_MS, UPLOAD_IDLE_MS } from '../config';
+import { AUTOSAVE_MS } from '../config';
 import type { LibraryRepository, OpenedPdf } from '../repo/libraryRepository';
 import type { LocalStore, PendingSave } from '../storage/localStore';
 import { activity } from '../viewer/activity';
 import { errorKind, friendlyMessage, openMessage } from './errors';
 import type { FlushResult, SaveService, SaveTarget } from './saveService';
+import { uploadDelay, uploadIdle } from './uploadPace';
 
 export type SaveStatus =
   | { kind: 'idle' }
@@ -94,6 +95,9 @@ export class DocumentSession<Doc> implements OpenSession {
   /** Quanto a última gravação custou, para espaçar as próximas quando há muitos traços. */
   private saveCost = 0;
   private lastChangeAt = 0;
+  /** Desde quando há anotação esperando para subir (0 = nada). */
+  private waitingSince = 0;
+  private fileBytes = 0;
   private uploading: Promise<FlushResult | null> | null = null;
   private refreshing: Promise<void> | null = null;
   /** Avisos de envio que chegaram antes de as anotações do arquivo serem lidas. */
@@ -155,6 +159,7 @@ export class DocumentSession<Doc> implements OpenSession {
       const { pdf } = local;
       let { pending } = local;
       let blocked: string | null = null;
+      this.fileBytes = pdf.bytes.byteLength;
       const doc = await viewer.load(pdf.bytes);
       const sizes = await this.sizesOf(doc, pdf);
       if (this.closed) return viewer.destroy(doc);
@@ -258,7 +263,11 @@ export class DocumentSession<Doc> implements OpenSession {
 
   private scheduleUpload() {
     clearTimeout(this.uploadTimer);
-    this.uploadTimer = setTimeout(() => void this.upload(), this.d.uploadIdleMs ?? UPLOAD_IDLE_MS);
+    const now = Date.now();
+    this.waitingSince ||= now;
+    const wait = uploadDelay(this.d.uploadIdleMs ?? uploadIdle(this.fileBytes), this.waitingSince, now);
+    // No meio de um traço, espera a caneta subir.
+    this.uploadTimer = setTimeout(() => activity.whenFree(() => void this.upload()), wait);
   }
 
   /** Grava agora o que mudou. A gravação começa antes de qualquer espera (o app pode estar fechando). */
@@ -289,6 +298,7 @@ export class DocumentSession<Doc> implements OpenSession {
   /** Salva no aparelho e envia ao Drive, até não sobrar nada. */
   upload(): Promise<FlushResult | null> {
     clearTimeout(this.uploadTimer);
+    this.waitingSince = 0;
     this.uploading ??= this.doUpload().finally(() => (this.uploading = null));
     return this.uploading;
   }

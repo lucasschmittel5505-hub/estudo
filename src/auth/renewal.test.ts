@@ -9,7 +9,7 @@ const ok: RenewalInput = {
   visible: true,
   loggedInBefore: true,
   expiresAt: 0,
-  inLibrary: true,
+  screen: 'library',
   busy: false,
   lastTouchAt: 0,
   triedThisOpen: false,
@@ -17,23 +17,28 @@ const ok: RenewalInput = {
 };
 
 describe('renovar o acesso ao Google sozinho', () => {
-  it('ao abrir com o acesso vencido, ou a menos de 5 minutos do fim', () => {
+  it('ao abrir com o acesso vencido, ou a menos de 25 minutos do fim', () => {
     expect(shouldRenewSilently(ok)).toBe(true);
-    expect(shouldRenewSilently({ ...ok, expiresAt: now + 4 * 60_000 })).toBe(true);
-    expect(shouldRenewSilently({ ...ok, expiresAt: now + 6 * 60_000 })).toBe(false);
+    expect(shouldRenewSilently({ ...ok, expiresAt: now + 24 * 60_000 })).toBe(true);
+    expect(shouldRenewSilently({ ...ok, expiresAt: now + 26 * 60_000 })).toBe(false);
   });
 
   it.each<[string, Partial<RenewalInput>]>([
     ['sem internet', { online: false }],
     ['app em segundo plano', { visible: false }],
     ['nunca entrou', { loggedInBefore: false }],
-    ['com PDF aberto', { inLibrary: false }],
+    ['com uma janela por cima', { screen: 'sheet' }],
+    ['lendo um PDF, mesmo parado há muito tempo', { screen: 'reader', lastTouchAt: now - 3_600_000 }],
     ['gravando algo', { busy: true }],
     ['acabou de tocar na tela', { lastTouchAt: now - QUIET_TOUCH_MS + 1 }],
     ['já tentou nesta abertura', { triedThisOpen: true }],
     ['recusado há pouco', { blockedUntil: now + 1 }],
   ])('nunca quando: %s', (_name, patch) => {
     expect(shouldRenewSilently({ ...ok, ...patch })).toBe(false);
+  });
+
+  it('com PDF aberto, só ao chegar, antes do primeiro toque', () => {
+    expect(shouldRenewSilently({ ...ok, screen: 'reader' })).toBe(true);
   });
 
   it('volta a poder quando o usuário para de tocar', () => {

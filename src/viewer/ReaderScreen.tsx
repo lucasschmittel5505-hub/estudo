@@ -27,6 +27,7 @@ import { alignToScreen } from './pageLayers';
 import { keepCenter, pageAt, pageShown, type Layout, type View } from './place';
 import { GoToPage, ReaderFooter, ReaderTopBar } from './ReaderChrome';
 import { OpenOther, TabStrip } from './TabStrip';
+import { useAwake } from './useAwake';
 import { useDocumentSession } from './useDocumentSession';
 import { MAX_ZOOM, MIN_ZOOM, usePinchZoom } from './usePinchZoom';
 import './viewer.css';
@@ -324,6 +325,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwit
     onRedo: () => loaded && stepHistory(loaded.ink, 'redo'),
   });
   useMenuPassThrough();
+  useAwake();
 
   // Desfazer ou refazer algo fora da vista: a tela vai até lá.
   const showChange = async (index: number, area: Bounds) => {

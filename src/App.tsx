@@ -4,7 +4,7 @@ import { useBackStep } from './backGesture';
 import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
 import { LibraryScreen, placeBack, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
 import { createServices, type Services } from './services';
-import { noteWhere, takeWhere } from './sync/resume';
+import { noteWhere, rememberOnHide, takeWhere } from './sync/resume';
 import { LogoutSheet } from './ui/LogoutSheet';
 import { LoginScreen, SetupScreen } from './ui/Welcome';
 import { addTab, closeTab, keepInRoots, loadTabs, saveTabs, type OpenTab } from './tabs';
@@ -16,7 +16,7 @@ const SettingsSheet = lazy(() => import('./settings/SettingsSheet').then((m) => 
 const demo = new URLSearchParams(location.search).has('demo');
 
 const loginMessage = handleRedirect();
-/** Se o app acabou de ir ao Google (ou trocar de versão), volta para onde estava. */
+/** Se o app foi ao Google, trocou de versão ou o iPad o encerrou, volta para onde estava. */
 const resumed = takeWhere<{ place: Place; current: OpenTab | null }>();
 
 /** Só pede para entrar quem nunca entrou: com a sessão vencida o app continua inteiro. */
@@ -72,7 +72,8 @@ export default function App() {
 
   useEffect(() => saveTabs(tabs), [tabs]);
   useEffect(() => noteWhere({ place, current }), [place, current]);
-  useIdleChores(services, !current && !settingsOpen, entered && !demo);
+  useEffect(rememberOnHide, []);
+  useIdleChores(services, settingsOpen || leaving ? 'sheet' : current ? 'reader' : 'library', entered && !demo);
 
   const open = useCallback(
     (entry: PdfEntry, ctx: OpenContext) => {

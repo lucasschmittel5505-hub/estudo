@@ -1,11 +1,12 @@
 /**
- * Tarefas que recarregam a página e por isso só rodam com o app parado na biblioteca:
- * renovar o acesso ao Google e trocar para a versão nova do app.
+ * Tarefas que recarregam a página e por isso só rodam com o app parado: renovar o acesso
+ * ao Google (na biblioteca, ou ao voltar para um PDF) e, só na biblioteca, trocar para a
+ * versão nova do app.
  */
 import { useEffect } from 'react';
 
 import { googleReachable, hasLoggedInBefore, renewalBlockedUntil, startLogin, tokenExpiresAt } from './auth/googleAuth';
-import { QUIET_TOUCH_MS, shouldRenewSilently } from './auth/renewal';
+import { AWAY_MS, QUIET_TOUCH_MS, shouldRenewSilently, type RenewalInput } from './auth/renewal';
 import type { Services } from './services';
 import { applyUpdate, isUpdateReady } from './sync/appUpdate';
 import { markLeaving } from './sync/resume';
@@ -14,13 +15,22 @@ const TICK_MS = 5000;
 
 let lastTouchAt = 0;
 let triedThisOpen = false;
+let hiddenAt = 0;
 /** O Google não respondeu: não pergunta de novo antes disto. */
 let retryAt = 0;
 for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, () => (lastTouchAt = Date.now()), { capture: true, passive: true });
 
-export function useIdleChores(services: Services | null, inLibrary: boolean, enabled: boolean) {
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt >= AWAY_MS) {
+    lastTouchAt = 0;
+    triedThisOpen = false;
+  }
+});
+
+export function useIdleChores(services: Services | null, screen: RenewalInput['screen'], enabled: boolean) {
   useEffect(() => {
-    if (!services || !inLibrary) return;
+    if (!services || screen === 'sheet') return;
     const canRenew = () =>
       enabled &&
       Date.now() >= retryAt &&
@@ -30,7 +40,7 @@ export function useIdleChores(services: Services | null, inLibrary: boolean, ena
         visible: document.visibilityState === 'visible',
         loggedInBefore: hasLoggedInBefore(),
         expiresAt: tokenExpiresAt(),
-        inLibrary: true,
+        screen,
         busy: services.sync.getState().busy,
         lastTouchAt,
         triedThisOpen,
@@ -39,7 +49,7 @@ export function useIdleChores(services: Services | null, inLibrary: boolean, ena
     let alive = true;
     const tick = async () => {
       const idle = lastTouchAt === 0 || Date.now() - lastTouchAt >= QUIET_TOUCH_MS;
-      if (isUpdateReady() && idle && !services.sync.getState().busy) {
+      if (screen === 'library' && isUpdateReady() && idle && !services.sync.getState().busy) {
         markLeaving();
         applyUpdate();
       } else if (canRenew()) {
@@ -62,5 +72,5 @@ export function useIdleChores(services: Services | null, inLibrary: boolean, ena
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [services, inLibrary, enabled]);
+  }, [services, screen, enabled]);
 }
