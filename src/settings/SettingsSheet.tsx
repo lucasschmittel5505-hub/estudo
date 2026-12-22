@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { OfflineLibrary } from '../sync/contracts';
 import { Sheet } from '../ui/Sheet';
 import { DEVICE, formatBytes, useOffline } from '../ui/useSync';
+import { versionLabel } from './version';
 import { updateSettings, useSettings, type Settings } from './settings';
 
 type Props = {
@@ -50,6 +51,14 @@ export function SettingsSheet({ onClose, onLogout, offline }: Props) {
           </div>
         </>
       )}
+
+      <h3 className="set-head">Sobre</h3>
+      <div className="set-row">
+        <span>
+          Acanto
+          <small>{versionLabel(__APP_VERSION__)}</small>
+        </span>
+      </div>
     </Sheet>
   );
 }

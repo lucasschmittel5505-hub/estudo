@@ -3,6 +3,9 @@
 Leitor e caderno de PDFs de estudo para iPad e iPhone, ligado ao Google Drive.
 Roda no Safari como app da tela de início (PWA), sem custo.
 
+Versão atual: 1.0 em testes. O número fica em `package.json` e aparece em Ajustes, Sobre.
+Cada publicação durante os testes sobe o final (`1.0.0-beta.2`, `beta.3`...); aprovada no iPad, vira `1.0.0`.
+
 ## O que o app faz
 
 - Ler: rolagem contínua, pinça, tela cheia com um toque do dedo, última posição lembrada.
