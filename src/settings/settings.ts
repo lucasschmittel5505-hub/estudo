@@ -13,8 +13,15 @@ export const TOOL_NAMES: Record<ToolId, string> = {
   eraser: 'Borracha',
 };
 
-/** Cores rápidas e espessuras de uma ferramenta, mais a escolha atual. */
-export type Preset = { colors: string[]; widths: number[]; color: string; width: number };
+/** Cores rápidas e espessuras de uma ferramenta, mais a escolha atual (slot: qual dos atalhos de espessura). */
+export type Preset = { colors: string[]; widths: number[]; color: string; width: number; slot?: number };
+
+/** Lugares onde a barra de ferramentas encaixa. Nas laterais ela fica em pé. */
+export const DOCKS = ['top', 'bottom', 'left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right'] as const;
+export type Dock = (typeof DOCKS)[number];
+
+/** Limites da espessura da caneta, em pontos. */
+export const PEN_WIDTH = { min: 0.3, max: 6 };
 
 export type Settings = {
   scribbleErase: boolean;
@@ -29,6 +36,7 @@ export type Settings = {
   presets: Record<'pen' | 'highlighter', Preset>;
   eraser: { mode: 'stroke' | 'area'; size: number; highlighterOnly: boolean };
   customColors: string[];
+  toolbarDock: Dock;
   libraryView: 'grid' | 'list';
   librarySort: 'opened' | 'name' | 'modified';
 };
@@ -55,6 +63,7 @@ const DEFAULTS: Settings = {
   },
   eraser: { mode: 'stroke', size: 9, highlighterOnly: false },
   customColors: [],
+  toolbarDock: 'top',
   libraryView: 'grid',
   librarySort: 'opened',
 };
@@ -72,6 +81,7 @@ function load(): Settings {
       ...DEFAULTS,
       ...saved,
       tool: ALL_TOOLS.includes(saved.tool as ToolId) ? (saved.tool as ToolId) : 'pen',
+      toolbarDock: DOCKS.includes(saved.toolbarDock as Dock) ? (saved.toolbarDock as Dock) : 'top',
       presets: { ...DEFAULTS.presets, ...saved.presets },
       eraser: { ...DEFAULTS.eraser, ...saved.eraser },
     };

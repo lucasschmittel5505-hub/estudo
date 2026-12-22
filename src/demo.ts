@@ -2,8 +2,9 @@
  * Modo demonstração (endereço com ?demo): um "Drive" de mentira, guardado só na memória,
  * com um PDF de exemplo. Serve para testar o leitor e a caneta sem conta Google.
  *
- * ?demo&offline começa sem rede; no console, margemDrive.offline = true/false alterna e
- * margemDrive.failWith.set('*', { status: 401 }) simula a sessão do Google vencida.
+ * ?demo&offline começa sem rede; no console, acantoDrive.offline = true/false alterna e
+ * acantoDrive.failWith.set('*', { status: 401 }) simula a sessão do Google vencida.
+ * ?demo&pastas=30 mostra a biblioteca com esse número de pastas (0 = a primeira vez).
  */
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 
@@ -41,8 +42,18 @@ export async function createDemoServices(): Promise<Services> {
     }
   }
   const store = await LocalStore.open('estudo-demo');
-  await store.setRoots([{ id: 'demo', name: 'Exemplo' }]);
-  Object.assign(window, { margemDrive: drive });
+  const roots = [{ id: 'demo', name: 'Exemplo' }];
+  const wanted = Number(new URLSearchParams(location.search).get('pastas') ?? 1);
+  const names = ['Dermatologia', 'Farmacologia', 'Semiologia', 'Anatomia do tórax', 'Saúde da família e comunidade: aulas, protocolos do município e casos clínicos do segundo semestre'];
+  for (let i = 1; i < wanted; i++) {
+    const root = { id: `demo-${i}`, name: names[(i - 1) % names.length] + (i > names.length ? ` ${i}` : '') };
+    drive.addFolder(root.id, root.name);
+    drive.addFolder(`${root.id}-sub`, 'Provas antigas', root.id);
+    drive.addPdf(`${root.id}-pdf`, `${root.name} - resumo.pdf`, root.id, await samplePdf());
+    roots.push(root);
+  }
+  await store.setRoots(roots.slice(0, wanted));
+  Object.assign(window, { acantoDrive: drive });
   drive.offline = new URLSearchParams(location.search).has('offline');
   return buildServices(drive, store, {
     isConnected: () => !drive.failWith.has('*'),

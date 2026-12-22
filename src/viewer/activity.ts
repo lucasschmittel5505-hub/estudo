@@ -14,6 +14,10 @@ const FAST = 2.2;
 let penDown = false;
 let pinching = false;
 let lastPenUp = -Infinity;
+/** Última vez que a caneta (não o dedo) escreveu, e que um toque fechou um menu. */
+let writing = false;
+let lastWriting = -Infinity;
+let lastDismiss = -Infinity;
 let waiting: Fn[] = [];
 let waitTimer: ReturnType<typeof setTimeout> | undefined;
 let speed = 0;
@@ -47,17 +51,27 @@ export const activity = {
   busy,
   isPenDown: () => penDown,
   isPinching: () => pinching,
-  penStart() {
+  /** finger: é o dedo desenhando, e não a caneta. */
+  penStart(finger = false) {
     penDown = true;
+    writing = !finger;
     penListeners.forEach((fn) => fn(true));
   },
   penEnd() {
     if (!penDown) return;
     penDown = false;
     lastPenUp = performance.now();
+    if (writing) lastWriting = lastPenUp;
+    writing = false;
     penListeners.forEach((fn) => fn(false));
     scheduleRelease();
   },
+  /** Há quanto tempo a caneta deixou a tela (0: está nela). */
+  sinceWriting: () => (writing ? 0 : performance.now() - lastWriting),
+  noteDismiss() {
+    lastDismiss = performance.now();
+  },
+  dismissedRecently: () => performance.now() - lastDismiss < 400,
   setPinching(v: boolean) {
     pinching = v;
     if (!v) scheduleRelease();

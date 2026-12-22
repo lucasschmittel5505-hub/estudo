@@ -1,31 +1,35 @@
-# Identidade do Margem
+# Identidade do Acanto
 
-Nos livros da Kelmscott Press (William Morris, 1891), o ornamento mora na margem e o texto fica limpo. O app segue a mesma regra.
+O nome vem da folha de acanto, o ornamento mais conhecido de William Morris. A referência são os livros da Kelmscott Press (1891): uma inicial ornamentada e o texto limpo.
 
-- **Um só ornamento:** a faixa de salgueiro, na borda da biblioteca e na tela de entrada. O ícone usa o mesmo ramo. No leitor não há ornamento.
-- **Desenho próprio:** `scripts/make-icons.mjs` gera os ícones; com `--faixa`, refaz também `src/ui/willow.svg`. A cor vem do CSS.
-- **Pastas** são lombadas de livros em tecido. **Capas** são a primeira página do PDF, ou uma folha de rosto com o título.
+- **Um só ornamento:** a inicial "A" com o ramo. Aparece no ícone, na tela de entrada e na biblioteca vazia. Na biblioteca em uso e no leitor não há ornamento.
+- **Desenho próprio:** `scripts/make-icons.mjs` gera os ícones e `src/ui/acanto.svg`. O iPad só troca o ícone ao reinstalar o app: se ele mudar, mude também o nome dos arquivos.
+- **Biblioteca** é uma superfície só: fila de capas para continuar lendo e pastas em linhas largas, sem coluna lateral nem cartões. **Capas** são a primeira página do PDF, ou uma folha de rosto com o título.
+
+O nome antigo (Margem) continua nas chaves internas (`margem.settings.v2`) e em anotações já gravadas. Não troque: as preferências se perderiam.
 
 ## Cores
 
 | Nome | Claro | Escuro | Uso |
 |---|---|---|---|
-| Papel | `#fafbf9` | `#12181f` | fundo |
-| Mesa | `#e6e9e4` | `#0a0f14` | atrás do PDF |
-| Índigo | `#1f3a5f` | `#8fb3dc` | ação, ferramenta ativa |
-| Salgueiro | `#47694a` | `#8fb88c` | guardado, sincronizado |
+| Papel | `#fafbf9` | `#12181f` | fundo de todas as telas |
+| Verde | `#23503f` | `#93c5a4` | ação, ferramenta ativa |
+| Vivo | `#2a7d45` | `#62cf83` | tudo sincronizado |
 | Garança | `#a3333d` | `#ec8a90` | erro, apagar |
-| Gualda | `#d8a62a` | `#d8a62a` | favorito, atenção |
+| Gualda | `#76590c` | `#e3bb55` | atenção, conectar (favorito: `#d8a62a`) |
 
-Todo texto tem contraste de pelo menos 4,5:1. As cores das canetas e dos grifos não seguem esta paleta. A página do PDF é sempre branca.
+O papel está em três lugares: `--bg` em `src/styles.css`, `#topo` e `theme-color` em `index.html`. Todo texto tem contraste de pelo menos 4,5:1. As cores das canetas e dos grifos não seguem esta paleta. A página do PDF é sempre branca.
 
 ## Letras
 
-Goudy Bookletter 1911 (licença OFL, 26 KB, em `src/ui/fonts`) só na marca, nos títulos e nas lombadas. O resto usa a letra do sistema.
+Goudy Bookletter 1911 (licença OFL, 26 KB, em `src/ui/fonts`) no nome, nos títulos e nas pastas. O resto usa a letra do sistema.
 
 ## Regras
 
-- Nada de `backdrop-filter`. Toda tela tem no topo um elemento `position: fixed`, opaco e na largura toda (`TopStrip`, a barra do leitor ou `.reader-strip`). Sem isso o iPadOS desenha um desfoque sobre os botões. Fundos de janelas e menus começam abaixo dessa faixa.
-- Animação só em resposta a um toque, até 200 ms, com `transform` e `opacity`.
-- Alvos de toque de 44 px (40 px só na barra do leitor no iPhone).
+- **Topo do iPad:** o elemento `#topo` do `index.html` define a cor do topo. Sem ele, o iPadOS desenha um desfoque sobre o app. Ele fica fora do `#root` e nunca é escondido, movido, animado ou trocado. O fundo de toda tela é a mesma cor dele. A página não rola: só as áreas internas.
+- Nada de `backdrop-filter`.
+- Animação só em resposta a um toque, até 200 ms, com `transform` e `opacity`. A única contínua é a rodinha, enquanto sincroniza.
+- Alvos de toque de 44 px.
+- **Barra de ferramentas:** solta, encaixa em oito lugares (`src/viewer/dock.ts`) e nunca cobre o rodapé nem a rodinha. Não muda durante o traço.
+- **Rodinha:** verde só com tudo confirmado no Drive. A cor vem sempre com uma forma e um rótulo.
 - Frases normais, sem caixa alta e sem emojis. "No Drive" só depois da confirmação do Drive.

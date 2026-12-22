@@ -7,6 +7,7 @@
  *
  * Fluidez da caneta: cada movimento desenha só o pedacinho novo do traço na camada viva
  * (nada é redesenhado do começo), e a ponta provisória cobre o que falta até a caneta.
+ * O movimento do grifo, do assentar e do apagar é só aparência: o dado muda na hora.
  * Ao levantar, o traço definitivo, igual ao que se via, entra na camada de traços.
  */
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -14,11 +15,12 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { DocumentStore } from '../annotations/documentStore';
 import { eraseInkArea, hitByScribble, hitTest, isNearlyStraight, isScribble, snapLine } from '../annotations/geometry';
 import { annotationBounds, type Annotation, type Bounds, type HighlightAnnotation, type InkAnnotation, type InkPoint, type Pt } from '../annotations/model';
-import { easePressure, penDiameter, penSegment, RENDER_VERSION } from '../annotations/render';
+import { HIGHLIGHT_ALPHA, INK_VERSION, PenShape, shapeGroups } from '../annotations/render';
 import { Streamliner } from '../annotations/smoothing';
 import type { Preset, Settings, ToolId } from '../settings/settings';
 import { activity } from './activity';
-import { drawAnnotation, mergeHighlights } from './canvasRender';
+import { drawAnnotation, drawFresh, drawPenGroups, mergeHighlights, penGroupsArea } from './canvasRender';
+import { fadeLeft, HighlightFlow, type Strip } from './highlightFlow';
 import {
   capScale,
   contains,
@@ -35,10 +37,17 @@ import {
   type Area,
 } from './pageLayers';
 import { fontWidths, releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy, type PDFPageProxy } from './pdfjs';
-import { drawTip, hideTip, predicted } from './penTip';
+import { drawTip, hideTip, predicted, resetTip } from './penTip';
 import { enqueue, kickQueue, PRIORITY } from './renderQueue';
 import { buildPageText, HighlightTracker, type PageText } from './textChars';
 
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+/** Sem movimento novo por este tempo, a previsão da caneta não vale mais. */
+const STALE_MS = 24;
+/** O risco à mão vira reta neste tempo. */
+const STRAIGHTEN_MS = 120;
+/** Apagar muita coisa de uma vez não esvanece (custaria mais que o efeito vale). */
+const MAX_GHOSTS = 60;
 /** Altura do grifo livre (em PDF sem texto, como escaneados), em pontos. */
 const FREE_HIGHLIGHT = 13;
 /** Segurar endireita: tempo parado, folga do tremor e menor risco que vale (pixels da tela). */
@@ -79,7 +88,9 @@ const newId = () => crypto.randomUUID();
 /** Mouse e dedo não têm pressão: usam o meio. */
 const pressureOf = (e: PointerEvent) => (e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5);
 const isHighlight = (a: Annotation) => a.kind === 'highlight' || (a.kind === 'ink' && a.tool === 'highlighter');
-const sameRects = (a: Bounds[], b: Bounds[]) => a.length === b.length && a.every((r, i) => r.every((v, k) => v === b[i][k]));
+/** Faixa do grifo livre (sem texto embaixo). */
+const FREE = 'free';
+const union = (a: Bounds | null, b: Bounds): Bounds => (a ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : b);
 
 type PenGesture = {
   kind: 'pen';
@@ -93,9 +104,10 @@ type PenGesture = {
   css: InkPoint[];
   points: InkPoint[];
   smoother: Streamliner;
+  /** O desenho do traço, o mesmo do definitivo; e a grade de pixels da camada viva. */
+  shape: PenShape;
+  grid: DOMMatrix;
   start: number;
-  /** Pressão alisada até o último trecho desenhado. */
-  ease: number;
   /** Último ponto bruto (em pixels da janela), para medir o passo da previsão. */
   client: Pt;
   /** Onde e desde quando a caneta está parada. */
@@ -104,6 +116,8 @@ type PenGesture = {
   holdTimer: number;
   /** Já virou reta: a ponta acompanha a caneta. */
   line: { from: Pt; to: Pt; pressure: number } | null;
+  /** Virando reta: os pontos do risco e em que parte do caminho cada um está. */
+  bend: { start: number; points: (InkPoint & { at: number })[] } | null;
 };
 type HighlightGesture = {
   kind: 'highlight';
@@ -113,8 +127,21 @@ type HighlightGesture = {
   from: Pt;
   to: Pt;
   tracker: HighlightTracker | null;
+  /** O grifo de verdade (palavras inteiras): é o que fica gravado ao soltar. */
   rects: Bounds[];
+  finals: Map<unknown, [number, number]>;
+  /** O que aparece na tela enquanto isso. */
+  flow: HighlightFlow;
+  /** Ponto previsto (só para a prévia) e quando a caneta se mexeu por último. */
+  ahead: Pt | null;
+  movedAt: number;
+  client: Pt;
 };
+/**
+ * Grifo na tela com movimento próprio. id: já gravado (assentando); sem id: prévia ou
+ * recolhendo; ghost: apagado, sumindo.
+ */
+type Flowing = { flow: Pick<HighlightFlow, 'rects' | 'step' | 'fresh'>; color: string; id: string | null; ghost?: boolean };
 type EraseGesture = { kind: 'erase'; id: number; touch: boolean; at: Pt; batch: ReturnType<DocumentStore['batch']>; c2d: CanvasRenderingContext2D | null };
 /** O que está acontecendo com a caneta agora. */
 type Gesture = PenGesture | HighlightGesture | EraseGesture;
@@ -123,6 +150,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const cssW = size.width * scale;
   const cssH = size.height * scale;
   const visible = role === 0;
+  const keepMarks = visible && ctx.tool === 'highlighter' && !ctx.readOnly;
   const holderRef = useRef<HTMLDivElement>(null);
   const markRef = useRef<HTMLCanvasElement>(null);
   const inkRef = useRef<HTMLCanvasElement>(null);
@@ -141,6 +169,14 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef(0);
   const tipFrame = useRef(0);
+  /** Grifos já soltos, terminando de assentar (não seguram nada: já estão gravados). */
+  const settling = useRef<Flowing[]>([]);
+  const flowFrame = useRef(0);
+  /** Onde os grifos em movimento foram desenhados por último (css). */
+  const flowArea = useRef<Bounds | null>(null);
+  /** Traços apagados há pouco, sumindo; e as anotações que a página mostrava. */
+  const ghosts = useRef<{ a: Annotation; start: number }[]>([]);
+  const shown = useRef<Annotation[] | null>(null);
   /** Traço recém-terminado: entra por cima sem redesenhar a página toda. */
   const appendOnly = useRef<Annotation | null>(null);
   /** Parte suja da camada viva (css): só ela é limpa, não a página inteira. */
@@ -357,6 +393,10 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   useEffect(() => {
     const canvases = [markRef.current, inkRef.current, inkSharpRef.current, liveRef.current, tipRef.current];
     return () => {
+      cancelAnimationFrame(flowFrame.current);
+      cancelAnimationFrame(frame.current);
+      settling.current = [];
+      ghosts.current = [];
       const img = image.current;
       if (img) {
         if (!img.mini) keepMini(doc, `${index}:${img.version}`, img.canvas);
@@ -413,18 +453,125 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     punchHole(inkRef.current, sharp, cssW, cssH);
   };
 
-  /** Redesenha os grifos. preview: o que está sendo puxado, já como vai ficar. */
-  const paintMarks = (preview?: HighlightAnnotation) => {
+  /** Grifos em movimento agora: os que assentam ou somem e o que a caneta puxa. */
+  const flowing = (): Flowing[] => {
+    const g = gesture.current;
+    return g?.kind === 'highlight' ? [...settling.current, { flow: g.flow, color: g.color, id: null }] : settling.current;
+  };
+
+  /** Redesenha os grifos (a página toda ou só uma região, em css), com os que estão em movimento. */
+  const paintMarks = (region?: Bounds) => {
     const canvas = markRef.current;
     if (!canvas) return;
     const marks = ink.forPage(index).filter(isHighlight);
-    if (preview) marks.push(preview);
-    if (!marks.length) {
+    const fresh: { rects: Bounds[]; color: string; opacity: number }[] = [];
+    for (const { flow, color, id, ghost } of flowing()) {
+      const at = id ? marks.findIndex((a) => a.id === id) : marks.length;
+      if (at < 0) continue; // desfeito enquanto assentava
+      const rects = flow.rects();
+      if (at < marks.length) marks[at] = { ...(marks[at] as HighlightAnnotation), rects };
+      else if (!ghost && rects.length) marks.push({ id: '', page: index, kind: 'highlight', color, rects, createdAt: 0 });
+      if (flow.fresh > 0.01 && rects.length) fresh.push({ rects, color, opacity: flow.fresh });
+    }
+    if (!marks.length && !fresh.length && !keepMarks) {
       releaseCanvas(canvas);
       return;
     }
-    const c2d = prepareLayer(canvas, size, scale, null, true);
-    if (c2d) for (const a of mergeHighlights(marks)) drawAnnotation(c2d, a, toCss, scale);
+    const width = canvas.width;
+    const c2d = prepareLayer(canvas, size, scale, null, !region);
+    if (!c2d) return;
+    const s = region && canvas.width === width ? snapArea(c2d, region[0] - 1, region[1] - 1, region[2] + 1, region[3] + 1) : null;
+    c2d.save();
+    if (s) {
+      c2d.clearRect(s.x, s.y, s.w, s.h);
+      c2d.beginPath();
+      c2d.rect(s.x, s.y, s.w, s.h);
+      c2d.clip();
+    }
+    const near = s
+      ? marks.filter((a) => {
+          const b = cssBounds(annotationBounds(a));
+          return b[2] >= s.x - scale && b[0] <= s.x + s.w + scale && b[3] >= s.y - scale && b[1] <= s.y + s.h + scale;
+        })
+      : marks;
+    for (const a of mergeHighlights(near)) drawAnnotation(c2d, a, toCss, scale);
+    for (const f of fresh) drawFresh(c2d, f.rects, f.color, f.opacity, toCss);
+    c2d.restore();
+  };
+
+  /** Um quadro do grifo: avança o movimento e refaz só a parte que mudou. */
+  const flowTick = (now: number) => {
+    flowFrame.current = 0;
+    const g = gesture.current;
+    let more = false;
+    if (g?.kind === 'highlight') {
+      if (g.ahead && now - g.movedAt > STALE_MS) {
+        // A caneta parou: a previsão errou, a borda volta macia até ela.
+        g.ahead = null;
+        g.flow.aim(stripsOf(g), now, true);
+      }
+      more = g.flow.step(now) || !!g.ahead;
+    }
+    // Quem termina neste quadro ainda conta na área: falta pintar a forma final dele.
+    const shown = flowing();
+    const left = settling.current.filter((f) => f.flow.step(now));
+    settling.current = left;
+    let area: Bounds | null = null;
+    for (const f of shown) for (const r of f.flow.rects()) area = union(area, cssBounds(r));
+    const region = area ? union(flowArea.current, area) : flowArea.current;
+    flowArea.current = area;
+    if (region) paintMarks(region);
+    if (more || left.length) scheduleFlow();
+  };
+  const flowTickRef = useRef(flowTick);
+  useLayoutEffect(() => {
+    flowTickRef.current = flowTick;
+  });
+  const scheduleFlow = () => {
+    if (!flowFrame.current) flowFrame.current = requestAnimationFrame((now) => flowTickRef.current(now));
+  };
+
+  // Com o marca-texto na mão, a camada já fica pronta: o primeiro grifo sai sem engasgo.
+  useEffect(() => {
+    const canvas = markRef.current;
+    if (!vp || !canvas) return;
+    if (keepMarks) {
+      const prepare = () => {
+        if (canvas.isConnected && canvas.width <= 1) paintMarks();
+      };
+      const timer = window.setTimeout(() => activity.whenFree(prepare), 30);
+      return () => window.clearTimeout(timer);
+    }
+    if (!settling.current.length && !ink.forPage(index).some(isHighlight)) releaseCanvas(canvas);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vp, keepMarks]);
+
+  /** O que saiu da página esvanece rápido por cima do que ficou. O dado já mudou. */
+  const fadeOut = (gone: Annotation[]) => {
+    const g = gesture.current;
+    if (!gone.length || gone.length > MAX_GHOSTS || !visible || reducedMotion.matches || g?.kind === 'pen') return;
+    // Borracha por área: o resto do traço continua lá, só o pedaço some.
+    if (g?.kind === 'erase' && ctx.settings.eraser.mode === 'area') return;
+    const start = performance.now();
+    for (const a of gone) {
+      if (a.kind === 'highlight') {
+        const fading = {
+          fresh: HIGHLIGHT_ALPHA,
+          rects: () => a.rects,
+          step: (now: number) => {
+            fading.fresh = HIGHLIGHT_ALPHA * fadeLeft(start, now);
+            return fading.fresh > 0;
+          },
+        };
+        settling.current.push({ flow: fading, color: a.color, id: null, ghost: true });
+        for (const r of a.rects) flowArea.current = union(flowArea.current, cssBounds(r));
+        scheduleFlow();
+      } else if (!isHighlight(a)) ghosts.current.push({ a, start });
+    }
+    if (!ghosts.current.length) return;
+    if (!readyLive()) ghosts.current = [];
+    else if (g) schedulePaint(); // a borracha refaz tudo junto no quadro dela
+    else paintOverlay();
   };
 
   // Redesenha quando muda o zoom ou as anotações desta página.
@@ -433,6 +580,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     const redraw = () => {
       const added = appendOnly.current;
       appendOnly.current = null;
+      const before = shown.current;
+      const list = ink.forPage(index);
+      shown.current = list;
+      if (added?.kind === 'highlight') return scheduleFlow(); // já está na tela, assentando
+      if (before && before !== list && !added) fadeOut(before.filter((a) => !ink.get(a.id)));
       if (added && inkRef.current && inkRef.current.width > 1) {
         const c2d = prepareLayer(inkRef.current, size, scale, null, false);
         if (c2d) drawAnnotation(c2d, added, toCss, scale);
@@ -476,6 +628,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     return prepareLayer(canvas, size, scale, cur.area, false);
   };
 
+  // Antes de a rolagem do novo zoom ser aplicada: sobra do zoom anterior deixaria a página torta.
+  useLayoutEffect(() => {
+    if (gesture.current?.kind !== 'pen') resetTip(tipRef.current);
+  }, [scale]);
+
   // A página à vista já deixa a camada viva alocada: o primeiro traço sai na hora.
   useEffect(() => {
     if (!vp) return;
@@ -517,47 +674,58 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     c2d.clearRect(s.x, s.y, s.w, s.h);
   };
 
-  /** Desenha só os trechos novos do traço (a mesma conta do traço final e do PDF). */
-  const drawPenSegments = (g: PenGesture, from: number) => {
-    const { c2d } = g;
-    for (let i = Math.max(1, from); i < g.css.length; i++) {
-      g.ease = easePressure(g.ease, g.css[i].pressure);
-      const seg = penSegment(g.css, i, g.width, g.ease);
-      const lw = seg.width * scale;
-      c2d.lineWidth = lw;
-      markDirty(
-        Math.min(seg.start.x, seg.ctrl.x, seg.end.x) - lw,
-        Math.min(seg.start.y, seg.ctrl.y, seg.end.y) - lw,
-        Math.max(seg.start.x, seg.ctrl.x, seg.end.x) + lw,
-        Math.max(seg.start.y, seg.ctrl.y, seg.end.y) + lw,
-      );
-      c2d.beginPath();
-      c2d.moveTo(seg.start.x, seg.start.y);
-      c2d.quadraticCurveTo(seg.ctrl.x, seg.ctrl.y, seg.end.x, seg.end.y);
-      c2d.stroke();
-    }
+  /** Desenha na camada viva os pedaços do traço que já não mudam. */
+  const drawSettled = (g: PenGesture) => {
+    const groups = g.shape.settled();
+    if (!groups.length) return;
+    drawPenGroups(g.c2d, groups, g.color, toCss, scale);
+    markDirty(...penGroupsArea(groups, toCss, scale));
   };
 
-  /** Do fim da tinta (meio do último trecho) até a caneta, mais a previsão. */
-  const paintTip = (g: PenGesture, raw: Pt, ahead: Pt[]) => {
+  /** O fim do traço, ainda mudando: até a caneta, com a ponta afinada, mais a previsão. */
+  const paintTip = (g: PenGesture, ahead: Pt[]) => {
     if (!tipRef.current) return;
-    const n = g.css.length;
-    const last = g.css[n - 1];
-    const from = n > 1 ? { x: (g.css[n - 2].x + last.x) / 2, y: (g.css[n - 2].y + last.y) / 2 } : last;
-    drawTip(tipRef.current, { from, via: [last, raw, ...ahead], width: penDiameter(g.width, g.ease) * scale, color: g.color }, cssW, cssH);
+    const end = g.smoother.end();
+    const pressure = g.points[g.points.length - 1].pressure;
+    const extra = [...(end ? [{ ...toPdf(end), pressure: end.pressure }] : []), ...ahead.map((p) => ({ ...toPdf(p), pressure }))];
+    const groups = g.shape.rest(extra);
+    drawTip(tipRef.current, g.grid, penGroupsArea(groups, toCss, scale), cssW, cssH, (c2d) => drawPenGroups(c2d, groups, g.color, toCss, scale));
   };
 
+  const lineEnds = (line: NonNullable<PenGesture['line']>): InkPoint[] => [line.from, line.to].map((p) => ({ ...toPdf(p), pressure: line.pressure }));
+
+  /** A reta, ou o risco à mão a caminho dela. */
   const paintLine = (g: PenGesture) => {
     clearLive();
     if (!g.line) return;
-    const { from, to, pressure } = g.line;
-    const lw = penDiameter(g.width, pressure) * scale;
-    g.c2d.lineWidth = lw;
-    g.c2d.beginPath();
-    g.c2d.moveTo(from.x, from.y);
-    g.c2d.lineTo(to.x, to.y);
-    g.c2d.stroke();
-    markDirty(Math.min(from.x, to.x) - lw, Math.min(from.y, to.y) - lw, Math.max(from.x, to.x) + lw, Math.max(from.y, to.y) + lw);
+    let points = lineEnds(g.line);
+    const { bend } = g;
+    const t = bend ? Math.min(1, (performance.now() - bend.start) / STRAIGHTEN_MS) : 1;
+    if (bend && t < 1) {
+      const [a, b] = points;
+      const k = 1 - (1 - t) ** 3;
+      points = bend.points.map((p) => ({
+        x: p.x + (a.x + (b.x - a.x) * p.at - p.x) * k,
+        y: p.y + (a.y + (b.y - a.y) * p.at - p.y) * k,
+        pressure: p.pressure + (a.pressure - p.pressure) * k,
+      }));
+      cancelAnimationFrame(tipFrame.current);
+      tipFrame.current = requestAnimationFrame(() => {
+        if (gesture.current === g) paintLine(g);
+      });
+    } else g.bend = null;
+    const groups = shapeGroups(points, g.width);
+    drawPenGroups(g.c2d, groups, g.color, toCss, scale);
+    markDirty(...penGroupsArea(groups, toCss, scale));
+  };
+
+  /** Os pontos do risco, com a parte do caminho em que cada um está. */
+  const bendFrom = (points: InkPoint[]): PenGesture['bend'] => {
+    let length = 0;
+    const along = points.map((p, i) => (length += i ? Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y) : 0));
+    const every = Math.ceil(points.length / 48);
+    const kept = points.map((p, i) => ({ ...p, at: along[i] / (length || 1) })).filter((_, i) => i % every === 0 || i === points.length - 1);
+    return { start: performance.now(), points: kept };
   };
 
   /** Caneta parada no fim de um risco quase reto: vira reta. */
@@ -572,6 +740,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     if (!isNearlyStraight([...g.css, g.still], HOLD_MIN_LENGTH)) return;
     g.line = { from: g.css[0], to: snapLine(g.css[0], g.still), pressure: g.css.reduce((s, p) => s + p.pressure, 0) / g.css.length };
     cancelAnimationFrame(tipFrame.current);
+    if (!reducedMotion.matches) g.bend = bendFrom(g.points);
     hideTip(tipRef.current);
     paintLine(g);
   };
@@ -585,29 +754,55 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     }
   };
 
-  /** Uma vez por quadro: prévia do grifo ou efeito da borracha. */
+  /** Camada viva fora da escrita: o que está sumindo e o círculo da borracha. */
+  const paintOverlay = () => {
+    const g = gesture.current;
+    if (g?.kind === 'pen') return;
+    clearLive();
+    const now = performance.now();
+    ghosts.current = ghosts.current.filter((f) => fadeLeft(f.start, now) > 0);
+    const c2d = liveRef.current && liveRef.current.width > 1 ? liveRef.current.getContext('2d') : null;
+    if (!c2d) return;
+    // Do mais antigo ao mais novo: cada leva é desenhada cheia e a camada toda clareia junto
+    // (traço a traço translúcido, as emendas apareceriam).
+    const list = ghosts.current;
+    let area: Bounds | null = null;
+    list.forEach(({ a, start }, i) => {
+      drawAnnotation(c2d, a, toCss, scale);
+      area = union(area, cssBounds(annotationBounds(a)));
+      const next = list[i + 1];
+      if (next?.start === start) return;
+      const s = snapArea(c2d, area[0], area[1], area[2], area[3]);
+      c2d.save();
+      c2d.globalCompositeOperation = 'destination-out';
+      c2d.globalAlpha = 1 - fadeLeft(start, now) / (next ? fadeLeft(next.start, now) : 1);
+      c2d.fillRect(s.x, s.y, s.w, s.h);
+      c2d.restore();
+    });
+    if (area) markDirty(...(area as Bounds));
+    if (g?.kind === 'erase') {
+      const q = toCss(g.at);
+      const r = ctx.settings.eraser.size;
+      c2d.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+      c2d.fillStyle = 'rgba(255, 255, 255, 0.5)';
+      c2d.lineWidth = 1;
+      c2d.beginPath();
+      c2d.arc(q.x, q.y, r, 0, Math.PI * 2);
+      c2d.fill();
+      c2d.stroke();
+      markDirty(q.x - r - 1, q.y - r - 1, q.x + r + 1, q.y + r + 1);
+    }
+    if (list.length) schedulePaint();
+  };
+
+  /** Uma vez por quadro: efeito da borracha e o que está sumindo. */
   const paintFrame = () => {
     frame.current = 0;
-    const g = gesture.current;
-    if (g?.kind === 'highlight') paintMarks(asHighlight(g));
-    if (g?.kind !== 'erase') return;
     const e = erased.current;
     erased.current = null;
     if (e?.ink) paintInk(e.ink);
     if (e?.marks) paintMarks();
-    clearLive();
-    const { c2d } = g;
-    if (!c2d) return;
-    const q = toCss(g.at);
-    const r = ctx.settings.eraser.size;
-    c2d.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-    c2d.fillStyle = 'rgba(255, 255, 255, 0.5)';
-    c2d.lineWidth = 1;
-    c2d.beginPath();
-    c2d.arc(q.x, q.y, r, 0, Math.PI * 2);
-    c2d.fill();
-    c2d.stroke();
-    markDirty(q.x - r - 1, q.y - r - 1, q.x + r + 1, q.y + r + 1);
+    paintOverlay();
   };
   const schedulePaint = () => {
     if (!frame.current) frame.current = requestAnimationFrame(paintFrame);
@@ -642,31 +837,43 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     }
   };
 
-  const asHighlight = (g: HighlightGesture): HighlightAnnotation => ({
-    id: newId(),
-    page: index,
-    kind: 'highlight',
-    color: g.color,
-    rects: g.rects,
-    createdAt: Date.now(),
-  });
+  const freeRect = (y: number) => {
+    const h = (FREE_HIGHLIGHT * scale) / 2;
+    return (x0: number, x1: number): Bounds => {
+      const p = toPdf({ x: x0, y: y - h });
+      const q = toPdf({ x: x1, y: y + h });
+      return [Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y)];
+    };
+  };
 
-  /** Atualiza o grifo enquanto a caneta anda: segue as palavras ou, sem texto, uma faixa reta. */
-  const updateHighlight = (g: HighlightGesture) => {
+  /** Faixas para a prévia: seguem as linhas do texto ou, sem texto, uma faixa reta. */
+  const stripsOf = (g: HighlightGesture): Strip[] => {
+    const tip = g.ahead ?? g.to;
+    if (g.tracker && !g.finals.has(FREE)) return g.tracker.strips(tip, 1 / scale);
+    const a = toCss(g.from);
+    const b = toCss(tip);
+    return [{ key: FREE, a: Math.min(a.x, b.x), b: Math.max(a.x, b.x), live: b.x < a.x ? 'a' : 'b', origin: a.x, rect: freeRect(a.y), px: 1 }];
+  };
+
+  /** A caneta andou: escolhe as palavras e aponta a prévia para onde ela está. */
+  const updateHighlight = (g: HighlightGesture, points: Pt[] = [g.to]) => {
     const t = textReady.current;
     if (t?.lines.length) g.tracker ??= new HighlightTracker(t, g.from, 10 / scale);
-    let rects = g.tracker?.move(g.to) ?? null;
-    if (!rects) {
+    let rects: Bounds[] | null = null;
+    for (const p of points) rects = g.tracker?.move(p) ?? null;
+    g.to = points[points.length - 1];
+    if (rects && g.tracker) g.finals = g.tracker.finals();
+    else {
       const a = toCss(g.from);
       const b = toCss(g.to);
-      const h = (FREE_HIGHLIGHT * scale) / 2;
-      const p = toPdf({ x: Math.min(a.x, b.x), y: a.y - h });
-      const q = toPdf({ x: Math.max(a.x, b.x), y: a.y + h });
-      rects = Math.abs(b.x - a.x) < 4 ? [] : [[Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y)]];
+      const x0 = Math.min(a.x, b.x);
+      const x1 = Math.max(a.x, b.x);
+      rects = x1 - x0 < 4 ? [] : [freeRect(a.y)(x0, x1)];
+      g.finals = new Map<unknown, [number, number]>([[FREE, [x0, x1]]]);
     }
-    if (sameRects(rects, g.rects)) return;
     g.rects = rects;
-    schedulePaint();
+    g.flow.aim(stripsOf(g), performance.now());
+    scheduleFlow();
   };
 
   const onPointerDown = (re: React.PointerEvent<HTMLDivElement>) => {
@@ -675,7 +882,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     if (gesture.current) {
       // Um gesto ficou aberto (o sistema não avisou o fim): a caneta tem a vez.
       if (e.pointerType !== 'pen' && !gesture.current.touch) return;
-      finish(false);
+      // Segundo dedo na tela é pinça ou desfazer: o risco do primeiro não vale.
+      finish(e.pointerType === 'touch');
     }
     e.preventDefault();
     const target = re.currentTarget;
@@ -694,9 +902,10 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       const c2d = readyLive();
       if (!c2d || !ctx.preset) return;
       const { color, width } = ctx.preset;
+      ghosts.current = [];
       const smoother = new Streamliner(0.15, 0.35);
       const first = smoother.push({ ...css, pressure: pressureOf(e) })!;
-      gesture.current = {
+      const g: PenGesture = {
         kind: 'pen',
         id,
         touch,
@@ -706,28 +915,24 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         css: [first],
         points: [{ ...p, pressure: first.pressure }],
         smoother,
+        shape: new PenShape(width),
+        grid: c2d.getTransform(),
         start: performance.now(),
-        ease: first.pressure,
         client: { x: e.clientX, y: e.clientY },
         still: css,
         stillSince: performance.now(),
         holdTimer: 0,
         line: null,
+        bend: null,
       };
+      gesture.current = g;
       clearLive();
-      c2d.strokeStyle = color;
-      c2d.lineCap = 'round';
-      c2d.lineJoin = 'round';
       // Um ponto já aparece no toque.
-      c2d.fillStyle = color;
-      c2d.beginPath();
-      const r = (penDiameter(width, first.pressure) * scale) / 2;
-      c2d.arc(first.x, first.y, r, 0, Math.PI * 2);
-      c2d.fill();
-      markDirty(first.x - r, first.y - r, first.x + r, first.y + r);
+      g.shape.add(g.points[0]);
+      paintTip(g, []);
     } else if (ctx.tool === 'highlighter') {
       if (!ctx.preset || !page) return;
-      const g: HighlightGesture = { kind: 'highlight', id, touch, color: ctx.preset.color, from: p, to: p, tracker: null, rects: [] };
+      const g: HighlightGesture = { kind: 'highlight', id, touch, color: ctx.preset.color, from: p, to: p, tracker: null, rects: [], finals: new Map(), flow: new HighlightFlow(reducedMotion.matches), ahead: null, movedAt: performance.now(), client: { x: e.clientX, y: e.clientY } };
       gesture.current = g;
       if (!textReady.current) void loadText(page).then(() => gesture.current === g && updateHighlight(g), () => undefined);
     } else {
@@ -737,7 +942,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       schedulePaint();
     }
     // Daqui em diante há sempre um gesto aberto: finish() faz o par deste aviso.
-    activity.penStart();
+    activity.penStart(touch);
   };
 
   const onPointerMove = (re: React.PointerEvent<HTMLDivElement>) => {
@@ -760,27 +965,31 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         const s = g.smoother.push({ ...local(ev), pressure: pressureOf(ev) });
         if (!s) continue;
         g.css.push(s);
-        g.points.push({ ...toPdf(s), pressure: s.pressure });
+        const q = { ...toPdf(s), pressure: s.pressure };
+        g.points.push(q);
+        g.shape.add(q);
       }
-      if (g.css.length > from) drawPenSegments(g, from);
+      if (g.css.length > from) drawSettled(g);
       const step = Math.hypot(e.clientX - g.client.x, e.clientY - g.client.y);
       g.client = { x: e.clientX, y: e.clientY };
       const ahead = predicted(e, step).map(local);
-      paintTip(g, raw, ahead);
+      paintTip(g, ahead);
       cancelAnimationFrame(tipFrame.current);
       // Sem movimento novo até o próximo quadro, a previsão errou: recolhe até a caneta.
       if (ahead.length) {
         tipFrame.current = requestAnimationFrame(() => {
           tipFrame.current = requestAnimationFrame(() => {
-            if (gesture.current === g && !g.line) paintTip(g, raw, []);
+            if (gesture.current === g && !g.line) paintTip(g, []);
           });
         });
       }
     } else if (g.kind === 'highlight') {
-      for (const ev of events) {
-        g.to = toPdf(local(ev));
-        updateHighlight(g);
-      }
+      const step = Math.hypot(e.clientX - g.client.x, e.clientY - g.client.y);
+      g.client = { x: e.clientX, y: e.clientY };
+      g.movedAt = performance.now();
+      const next = predicted(e, step).pop();
+      g.ahead = next ? toPdf(local(next)) : null;
+      updateHighlight(g, events.map((ev) => toPdf(local(ev))));
     } else {
       // Movimento rápido: apaga também no caminho entre um ponto e outro.
       const step = Math.max(1, ctx.settings.eraser.size / scale / 2);
@@ -808,28 +1017,49 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     if (g.kind === 'pen') {
       window.clearTimeout(g.holdTimer);
       if (!discard) commitPen(g);
-      clearLive();
+      paintOverlay();
       hideTip(tipRef.current);
     } else if (g.kind === 'highlight') {
       // Um toque parado não grifa (só arrastar).
       const rects = g.rects.filter((r) => r[2] - r[0] > 1 && r[3] - r[1] > 1);
       const moved = Math.hypot(g.to.x - g.from.x, g.to.y - g.from.y) * scale >= 4;
-      if (discard || !moved || !rects.length) paintMarks();
-      else ink.add({ ...asHighlight(g), rects });
+      const keep = !discard && moved && rects.length > 0;
+      // Grava já; o que falta é só a tinta assentando, sem segurar o próximo grifo.
+      const mark: HighlightAnnotation = { id: newId(), page: index, kind: 'highlight', color: g.color, rects, createdAt: Date.now() };
+      g.flow.settle(keep ? g.finals : new Map(), performance.now());
+      settling.current.push({ flow: g.flow, color: g.color, id: keep ? mark.id : null });
+      if (keep) {
+        appendOnly.current = mark;
+        ink.add(mark);
+        appendOnly.current = null;
+      }
+      scheduleFlow();
     } else {
       const e = erased.current;
       erased.current = null;
       if (e?.ink) paintInk(e.ink);
       if (e?.marks) paintMarks();
-      clearLive();
+      paintOverlay();
       g.batch.commit();
     }
   };
 
+  const strokeOf = (g: PenGesture, points: InkPoint[]): InkAnnotation => ({
+    id: newId(),
+    page: index,
+    kind: 'ink',
+    tool: 'pen',
+    color: g.color,
+    width: g.width,
+    points,
+    createdAt: Date.now(),
+    rv: INK_VERSION,
+  });
+
   const commitPen = (g: PenGesture) => {
     let { points } = g;
     if (g.line) {
-      points = [g.line.from, g.line.to].map((p) => ({ ...toPdf(p), pressure: g.line!.pressure }));
+      points = lineEnds(g.line);
     } else {
       const end = g.smoother.end();
       if (end) points.push({ ...toPdf(end), pressure: end.pressure });
@@ -838,21 +1068,13 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         const hit = hitByScribble(ink.forPage(index), points, 4 / scale + g.width / 2);
         if (hit.length) {
           ink.remove(hit);
+          // O rabisco some junto com o que ele apagou.
+          if (ghosts.current.length) ghosts.current.push({ a: strokeOf(g, points), start: ghosts.current[ghosts.current.length - 1].start });
           return;
         }
       }
     }
-    const stroke: InkAnnotation = {
-      id: newId(),
-      page: index,
-      kind: 'ink',
-      tool: 'pen',
-      color: g.color,
-      width: g.width,
-      points,
-      createdAt: Date.now(),
-      rv: RENDER_VERSION,
-    };
+    const stroke = strokeOf(g, points);
     appendOnly.current = stroke;
     ink.add(stroke);
     appendOnly.current = null;

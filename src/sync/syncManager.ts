@@ -38,6 +38,8 @@ export class SyncManager implements SyncStatus, SessionHost {
   private running: Promise<void> | null = null;
   private again = false;
   private working = 0;
+  /** A internet voltou e o envio começa já: a rodinha gira em vez de mostrar a falha antiga. */
+  private waking = false;
   private failures = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** PDFs com erro que só o usuário resolve: ficam de fora até ele pedir ou reabrir o app. */
@@ -75,7 +77,7 @@ export class SyncManager implements SyncStatus, SessionHost {
 
   /** Relê internet, acesso ao Google e se há trabalho em andamento. */
   update() {
-    this.set({ online: this.online(), connected: this.d.isConnected(), busy: this.working > 0 || this.d.saver.active });
+    this.set({ online: this.online(), connected: this.d.isConnected(), busy: this.waking || this.working > 0 || this.d.saver.active });
   }
 
   private async count() {
@@ -113,6 +115,7 @@ export class SyncManager implements SyncStatus, SessionHost {
 
   /** Voltou a internet ou o app: tenta logo. focus e visibilitychange chegam juntos e viram um só. */
   private wakeUp() {
+    this.waking = this.state.pendingCount > 0 && this.online() && this.d.isConnected();
     this.update();
     this.failures = 0;
     this.kick(200);
@@ -149,6 +152,7 @@ export class SyncManager implements SyncStatus, SessionHost {
   }
 
   private run(force: boolean): Promise<void> {
+    this.waking = false;
     if (this.running) {
       this.again = true;
       return this.running;
@@ -184,6 +188,8 @@ export class SyncManager implements SyncStatus, SessionHost {
     } catch (err) {
       this.failed(err);
     } finally {
+      // A contagem primeiro: a rodinha só para de girar já sabendo se sobrou algo.
+      await this.count();
       this.working--;
       this.update();
     }
@@ -218,5 +224,7 @@ export class SyncManager implements SyncStatus, SessionHost {
     await this.session?.saveLocal();
     const problem = await this.d.login();
     if (problem) this.set({ problem });
+    // Quando o acesso volta sem sair da página, envia já o que ficou esperando.
+    else if (this.d.isConnected()) await this.syncNow();
   }
 }

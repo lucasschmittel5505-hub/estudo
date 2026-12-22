@@ -126,6 +126,17 @@ describe('sincronizador', () => {
     expect(drive.calls).toEqual([]);
   });
 
+  it('conectou sem sair da página: envia na hora o que esperava', async () => {
+    const a = await draft('a');
+    connected = false;
+    await sync.syncNow();
+    expect(sync.getState().connected).toBe(false);
+    connected = true;
+    await sync.connect();
+    await vi.waitFor(() => expect(sync.getState()).toMatchObject({ connected: true, pendingCount: 0, busy: false }));
+    expect(await inDrive('a')).toEqual([a.id]);
+  });
+
   it('a espera cresce a cada falha, com variação e teto', () => {
     expect(backoffDelay(1, 0.5)).toBe(5000);
     expect(backoffDelay(3, 0.5)).toBe(20_000);

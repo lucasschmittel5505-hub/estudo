@@ -11,7 +11,7 @@ import {
   type InkPoint,
   type Pt,
 } from './model';
-import { shapePaths } from './render';
+import { easePressure, INK_VERSION, inkLength, shapePaths } from './render';
 
 export function distToSegment(p: Pt, a: Pt, b: Pt): number {
   const dx = b.x - a.x;
@@ -92,39 +92,58 @@ export function hitTest(a: Annotation, p: Pt, radius: number): boolean {
 }
 
 /**
- * Borracha por área num traço de tinta: tira os pontos dentro do círculo e devolve
- * os pedaços que sobraram (cada um vira um traço novo).
+ * Borracha por área num traço de tinta: tira o que está dentro do círculo e devolve os
+ * pedaços que sobraram (cada um vira um traço novo), com a aparência que já tinham.
  */
 export function eraseInkArea(a: InkAnnotation, center: Pt, radius: number, newId: () => string): InkAnnotation[] | null {
   const r = radius + a.width / 2;
-  // Pontos extras nos trechos longos, para a borracha cortar no lugar certo.
-  const dense: InkPoint[] = [];
-  for (let i = 0; i < a.points.length; i++) {
-    const p = a.points[i];
-    if (i > 0) {
-      const q = a.points[i - 1];
-      const d = Math.hypot(p.x - q.x, p.y - q.y);
-      const steps = Math.floor(d / Math.max(1, radius / 2));
-      for (let s = 1; s < steps; s++) {
-        const t = s / steps;
-        dense.push({ x: q.x + (p.x - q.x) * t, y: q.y + (p.y - q.y) * t, pressure: q.pressure + (p.pressure - q.pressure) * t });
-      }
-    }
-    dense.push(p);
-  }
-  const keep = dense.map((p) => Math.hypot(p.x - center.x, p.y - center.y) > r);
-  if (keep.every(Boolean)) return null;
-  const pieces: InkPoint[][] = [];
-  let cur: InkPoint[] = [];
-  dense.forEach((p, i) => {
-    if (keep[i]) cur.push(p);
-    else if (cur.length) {
-      pieces.push(cur);
-      cur = [];
-    }
+  const pts = a.points;
+  // Pressão alisada e distância até cada ponto: é delas que sai a espessura.
+  const ease: number[] = [];
+  const along: number[] = [];
+  // Amostras do caminho: seg é o trecho (até o ponto seg) e t a parte dele; t = 1 é o próprio ponto.
+  const path: { seg: number; t: number; x: number; y: number }[] = [];
+  pts.forEach((p, i) => {
+    const q = pts[i - 1] ?? p;
+    const d = Math.hypot(p.x - q.x, p.y - q.y);
+    ease.push(i ? easePressure(ease[i - 1], p.pressure) : p.pressure);
+    along.push(i ? along[i - 1] + d : 0);
+    // Pontos extras nos trechos longos, para a borracha cortar no lugar certo.
+    const steps = Math.floor(d / Math.max(1, radius / 2));
+    for (let k = 1; k < steps; k++) path.push({ seg: i, t: k / steps, x: q.x + ((p.x - q.x) * k) / steps, y: q.y + ((p.y - q.y) * k) / steps });
+    path.push({ seg: i, t: 1, x: p.x, y: p.y });
   });
-  if (cur.length) pieces.push(cur);
-  return pieces.filter((pts) => pts.length >= 2).map((points) => ({ ...a, id: newId(), points }));
+  const keep = path.map((p) => Math.hypot(p.x - center.x, p.y - center.y) > r);
+  if (keep.every(Boolean)) return null;
+
+  const tapered = a.tool !== 'highlighter' && (a.rv ?? 0) >= INK_VERSION;
+  const own = tapered ? inkLength(pts) : 0;
+  const [before, after] = a.cut ?? [0, 0];
+  const out: InkAnnotation[] = [];
+  for (let i = 0; i < path.length; i++) {
+    if (!keep[i]) continue;
+    const from = i;
+    while (i + 1 < path.length && keep[i + 1]) i++;
+    if (i === from) continue;
+    const [first, last] = [path[from], path[i]];
+    // O pedaço começa com a pressão alisada que o traço tinha ali: a espessura segue igual.
+    const start = { x: first.x, y: first.y, pressure: first.t < 1 ? ease[first.seg - 1] : ease[first.seg] };
+    const inside = path.slice(from + 1, i + 1).filter((p) => p.t === 1).map((p) => pts[p.seg]);
+    const points: InkPoint[] = [start, ...inside];
+    if (last.t < 1) points.push({ x: last.x, y: last.y, pressure: pts[last.seg].pressure });
+    const piece: InkAnnotation = { ...a, id: newId(), points };
+    if (tapered) {
+      const length = inkLength(points);
+      const back = pts[first.seg - 1];
+      const at = first.t < 1 ? along[first.seg - 1] + Math.hypot(first.x - back.x, first.y - back.y) : along[first.seg];
+      // As contas partem da ponta original que o pedaço ainda tem: ela não se mexe.
+      const lead = from === 0 ? 0 : i === path.length - 1 ? own - length : (own * at) / (along[along.length - 1] || 1);
+      const lost = i === path.length - 1 ? 0 : own - length - lead;
+      piece.cut = [before + Math.max(0, lead), after + Math.max(0, lost)];
+    }
+    out.push(piece);
+  }
+  return out;
 }
 
 /** Idas e voltas mínimas de um rabisco de apagar (um "m" tem 5 ou 6). */

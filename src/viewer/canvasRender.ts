@@ -1,6 +1,6 @@
 /** Desenha anotações num canvas, a partir das mesmas operações usadas no PDF. */
-import type { Annotation, Pt } from '../annotations/model';
-import { renderOps, type PathOp, type PenOp } from '../annotations/render';
+import type { Annotation, Bounds, Pt } from '../annotations/model';
+import { highlightPaths, renderOps, type PathOp, type PenGroup, type PenOp } from '../annotations/render';
 
 export type ToCss = (p: Pt) => Pt;
 
@@ -93,6 +93,32 @@ export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toC
       ctx.restore();
     } else drawPathOp(ctx, op, toCss, scale);
   }
+}
+
+/** Pedaços de um traço de caneta que ainda está sendo feito. */
+export function drawPenGroups(ctx: CanvasRenderingContext2D, groups: PenGroup[], color: string, toCss: ToCss, scale: number) {
+  drawPenOp(ctx, { type: 'pen', groups, color, opacity: 1 }, toCss, scale);
+}
+
+/** Área (css) ocupada por estes pedaços. */
+export function penGroupsArea(groups: PenGroup[], toCss: ToCss, scale: number): Bounds {
+  const b: Bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const g of groups) {
+    const pad = (g.width * scale) / 2 + 1;
+    for (const p of [g.start, ...g.segs.flat()]) {
+      const q = toCss(p);
+      b[0] = Math.min(b[0], q.x - pad);
+      b[1] = Math.min(b[1], q.y - pad);
+      b[2] = Math.max(b[2], q.x + pad);
+      b[3] = Math.max(b[3], q.y + pad);
+    }
+  }
+  return b;
+}
+
+/** Tinta translúcida nestas faixas de grifo: a cor fresca por cima do que está sendo feito, ou o que está sumindo. */
+export function drawFresh(ctx: CanvasRenderingContext2D, rects: Bounds[], color: string, opacity: number, toCss: ToCss) {
+  drawPathOp(ctx, { type: 'fill', paths: highlightPaths(rects), closed: true, smooth: false, color, opacity }, toCss, 1);
 }
 
 /** Junta grifos seguidos da mesma cor num só: onde se cruzam, a cor não escurece. */

@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 import { activity } from './activity';
+import { TapWatch, type Contact } from './taps';
 
 export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 6;
@@ -9,8 +10,9 @@ export const MAX_ZOOM = 6;
 const DOUBLE_TAP_ZOOM = 2;
 /** Movimento (em pixels) para dois dedos virarem pinça: um toque de desfazer não mexe na página. */
 const PINCH_SLOP = 8;
-const TAP_MS = 250;
+/** Do começo de um toque ao fim do outro, no toque duplo. */
 const DOUBLE_TAP_MS = 300;
+const TAP_MS = 250;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -66,13 +68,14 @@ export function usePinchZoom(options: Options) {
     /** Terminando o zoom (animação curta até a posição final). */
     let settling = 0;
     let commitNow: (() => void) | null = null;
-    let tap: { start: number; count: number; x: number; y: number; moved: boolean; single: boolean } | null = null;
+    const taps = new TapWatch();
     let lastTap: { t: number; x: number; y: number } | null = null;
     let tapTimer = 0;
     let fingersDown = 0;
 
     const isStylus = (t: Touch) => !latest.current.readOnly && (t as Touch & { touchType?: string }).touchType === 'stylus';
     const fingers = (e: TouchEvent) => Array.from(e.touches).filter((t) => !isStylus(t));
+    const contacts = (ts: Touch[]): Contact[] => ts.map((t) => ({ id: t.identifier, x: t.clientX, y: t.clientY, r: Math.max(t.radiusX || 0, t.radiusY || 0) }));
     const center = (ts: Touch[]) => ({
       x: ts.reduce((s, t) => s + t.clientX, 0) / ts.length,
       y: ts.reduce((s, t) => s + t.clientY, 0) / ts.length,
@@ -183,20 +186,12 @@ export function usePinchZoom(options: Options) {
         // Caneta na tela: nada rola, e o iPad não transforma a escrita em texto.
         const drawingFinger = activity.isPenDown() && latest.current.fingerDraw && mine.length === touches.length;
         e.preventDefault();
-        tap = null;
-        if (!drawingFinger) return;
+        if (!drawingFinger) return taps.forget();
       }
       const c = center(mine);
-      if (!tap || mine.length === 1) {
-        const big = Math.max(mine[0].radiusX ?? 0, mine[0].radiusY ?? 0) > 32;
-        // Palma, toque que só parou a rolagem ou logo depois de escrever não contam.
-        const single = !latest.current.fingerDraw && !big && !activity.busy() && !activity.scrolledRecently(120);
-        tap = { start: performance.now(), count: mine.length, x: c.x, y: c.y, moved: false, single };
-      } else {
-        tap.count = Math.max(tap.count, mine.length);
-        tap.x = c.x;
-        tap.y = c.y;
-      }
+      const still = !latest.current.fingerDraw && !activity.busy() && !activity.scrolledRecently(120);
+      taps.begin(performance.now(), contacts(mine), e.changedTouches.length, activity.sinceWriting(), still);
+      if (activity.dismissedRecently()) taps.forget();
       if (latest.current.fingerDraw && mine.length === 1) {
         e.preventDefault();
         return;
@@ -214,10 +209,7 @@ export function usePinchZoom(options: Options) {
         e.preventDefault();
         return;
       }
-      if (tap && !tap.moved) {
-        const c = center(mine);
-        if (Math.hypot(c.x - tap.x, c.y - tap.y) > (tap.count === 1 ? 8 : 14)) tap.moved = true;
-      }
+      taps.move(contacts(mine));
       if (!pinch || mine.length !== 2) return;
       e.preventDefault();
       const p = pinch;
@@ -228,7 +220,7 @@ export function usePinchZoom(options: Options) {
         // Começa daqui, sem o salto da folga.
         pinch = pinchAt(m.x, m.y, d);
         activate(pinch);
-        if (tap) tap.moved = true;
+        taps.forget();
         return;
       }
       const { zoom } = latest.current;
@@ -259,15 +251,12 @@ export function usePinchZoom(options: Options) {
     const onEnd = (e: TouchEvent) => {
       const left = fingers(e).length;
       fingersDown = left;
-      if (e.touches.length === 0 && tap) {
-        const t = tap;
-        tap = null;
-        const quick = e.type === 'touchend' && !t.moved && performance.now() - t.start < (t.count === 1 ? TAP_MS : 320);
-        const { undo, redo, onUndo, onRedo } = latest.current;
-        if (quick && t.count === 1 && t.single) singleTap(t.x, t.y);
-        if (quick && t.count === 2 && undo) onUndo();
-        if (quick && t.count === 3 && redo) onRedo();
-      }
+      if (e.type === 'touchcancel') taps.forget();
+      const tap = taps.end(performance.now(), e.touches.length);
+      const { undo, redo, onUndo, onRedo } = latest.current;
+      if (tap?.count === 1) singleTap(tap.x, tap.y);
+      if (tap?.count === 2 && undo) onUndo();
+      if (tap?.count === 3 && redo) onRedo();
       if (!pinch || left >= 2) return;
       const p = pinch;
       pinch = null;
@@ -278,7 +267,8 @@ export function usePinchZoom(options: Options) {
     const offPen = activity.onPen((down) => {
       if (down) {
         window.clearTimeout(tapTimer);
-        tap = lastTap = null;
+        lastTap = null;
+        taps.forget();
         if (pinch && !pinch.active) pinch = null;
         if (fingersDown > 0 && !latest.current.fingerDraw) el.classList.add('pen-lock');
       } else el.classList.remove('pen-lock');
@@ -287,7 +277,8 @@ export function usePinchZoom(options: Options) {
     // App escondido no meio da pinça: conclui já (as animações param e o fim dos toques pode não vir).
     const offInterrupt = activity.onInterrupt(() => {
       window.clearTimeout(tapTimer);
-      tap = lastTap = null;
+      lastTap = null;
+      taps.forget();
       fingersDown = 0;
       const p = pinch;
       pinch = null;

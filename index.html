@@ -9,17 +9,39 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Margem" />
+    <meta name="apple-mobile-web-app-title" content="Acanto" />
     <meta name="format-detection" content="telephone=no" />
     <meta name="theme-color" content="#fafbf9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#12181f" media="(prefers-color-scheme: dark)" />
-    <link rel="apple-touch-icon" href="icons/icon-180.png" />
-    <link rel="icon" type="image/png" href="icons/icon-192.png" />
-    <title>Margem</title>
+    <link rel="apple-touch-icon" href="icons/acanto-180.png" />
+    <link rel="icon" type="image/png" href="icons/acanto-64.png" />
+    <title>Acanto</title>
+    <style>
+      /*
+       * O iPadOS escolhe a cor do topo por este elemento, uma vez, ao abrir; sem ele, desenha um
+       * desfoque sobre o app. Por isso ele fica fora do #root e nunca muda: não esconder, mover,
+       * animar nem trocar (docs/identidade.md). A cor é a mesma --bg de src/styles.css.
+       */
+      #topo {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 2147483647;
+        width: 100%;
+        height: 12px;
+        background-color: #fafbf9;
+        -webkit-background-clip: text;
+        background-clip: text;
+        pointer-events: none;
+      }
+      @media (prefers-color-scheme: dark) {
+        #topo {
+          background-color: #12181f;
+        }
+      }
+    </style>
   </head>
   <body>
-    <!-- Faixa opaca do topo, para qualquer tela (ver TopStrip em src/ui/Sheet.tsx). -->
-    <div class="top-strip base" aria-hidden="true"></div>
+    <div id="topo" aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

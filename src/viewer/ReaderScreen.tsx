@@ -11,12 +11,17 @@ import type { Services } from '../services';
 import { updateSettings, useSettings } from '../settings/settings';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult } from '../sync/saveService';
+import type { Bounds } from '../annotations/model';
+import { Icon } from '../ui/Icon';
 import { Menu, type Anchor } from '../ui/Popover';
 import { activity } from './activity';
+import { stepHistory, watchHistory } from './history';
+import { useMenuPassThrough } from './menuPass';
 import { PageThumbs } from './PageThumbs';
 import { PdfPage, type PageRole, type ToolContext } from './PdfPage';
 import { PerfOverlay } from './PerfOverlay';
 import { alignToScreen } from './pageLayers';
+import { keepCenter, pageAt, pageShown, type Layout, type View } from './place';
 import { GoToPage, ReaderFooter, ReaderTopBar } from './ReaderChrome';
 import { useDocumentSession } from './useDocumentSession';
 import { MAX_ZOOM, MIN_ZOOM, usePinchZoom } from './usePinchZoom';
@@ -28,6 +33,8 @@ const GAP = 10; // pontos
 const TURN = 60;
 /** Tempo do aviso de PDF protegido. */
 const NOTE_MS = 7000;
+/** Tempo do botão de voltar ao lugar de antes de um salto. */
+const JUMP_MS = 8000;
 
 /** Páginas montadas (from..to), quais estão à vista (first..last) e para onde a leitura anda. */
 type Range = { from: number; to: number; first: number; last: number; forward: boolean };
@@ -60,18 +67,11 @@ const useNarrow = () =>
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-type Layout = { scale: number; tops: number[]; maxW: number; contentW: number; contentH: number };
-
-/** Última página que começa até y (busca binária: roda a cada passo da rolagem). */
-function pageAt(tops: number[], y: number): number {
-  let lo = 0;
-  let hi = tops.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (tops[mid] <= y) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
+/** Volta a um lugar guardado (o zoom dele já está em vigor). */
+function scrollToView(el: HTMLElement, view: ViewState, layout: Layout, sizes: { height: number }[]) {
+  const page = clamp(view.page, 0, sizes.length - 1);
+  el.scrollTop = (layout.tops[page] + view.offsetInPage * sizes[page].height) * layout.scale;
+  el.scrollLeft = (view.offsetX ?? 0) * layout.contentW;
 }
 
 export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
@@ -89,6 +89,8 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
   const [immersive, setImmersive] = useState(false);
   const [noteDone, setNoteDone] = useState(false);
   const [gotoOpen, setGotoOpen] = useState(false);
+  /** Lugar de antes de um salto, enquanto o botão de voltar aparece. */
+  const [jump, setJump] = useState<ViewState | null>(null);
   /** PDF cuja última posição já foi lida: antes disso, nada aparece (evita pular da página 1). */
   const [positioned, setPositioned] = useState<unknown>(null);
 
@@ -103,6 +105,9 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
   /** Rolagem e layout em vigor, para manter o lugar quando o tamanho das páginas muda. */
   const lastTop = useRef(0);
   const placed = useRef<{ doc: unknown; layout: Layout } | null>(null);
+  const lastView = useRef<View | null>(null);
+  /** Onde o último salto parou. */
+  const landed = useRef<{ top: number; zoom: number } | null>(null);
   const travel = useRef({ forward: true, turn: 0 });
   const writeViewRef = useRef<() => Promise<void>>(async () => undefined);
 
@@ -122,6 +127,16 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     read();
     return () => ro.disconnect();
   }, []);
+
+  // A barra mudou de lugar e o respiro do topo também: o texto fica parado sob os olhos.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const pad = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    const delta = pad - barH.current;
+    barH.current = pad;
+    if (delta && el.scrollTop > 0) el.scrollTop = Math.max(0, el.scrollTop + delta);
+  }, [settings.toolbarDock]);
 
   const doc = loaded?.doc;
   const sizes = loaded?.sizes;
@@ -145,7 +160,8 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
   // Quais páginas estão perto da tela (só elas ficam renderizadas).
   const updateRange = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || !layout || !sizes) return;
+    // Tela já com outra largura (girou): espera as páginas acompanharem.
+    if (!el || !layout || !sizes || el.clientWidth !== containerW) return;
     const { tops, scale } = layout;
     const scroll = el.scrollTop;
     const t = travel.current;
@@ -157,6 +173,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
       t.turn = 0;
     }
     lastTop.current = scroll;
+    lastView.current = { left: el.scrollLeft, top: scroll, w: containerW, h: viewH.current, pad: barH.current };
     const viewTop = (scroll - barH.current) / scale;
     const viewBottom = viewTop + viewH.current / scale;
     let first = pageAt(tops, viewTop);
@@ -167,8 +184,8 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     setRange((r) =>
       r.from === from && r.to === to && r.first === first && r.last === last && r.forward === t.forward ? r : { from, to, first, last, forward: t.forward },
     );
-    setCurrentPage(pageAt(tops, scroll / scale + (viewBottom - viewTop) / 3));
-  }, [layout, sizes]);
+    setCurrentPage(pageShown(layout, scroll, viewH.current));
+  }, [layout, sizes, containerW]);
 
   // Última posição de leitura: busca antes de mostrar as páginas.
   const restoreTo = useRef<ViewState | null>(null);
@@ -202,40 +219,48 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     afterZoom.current?.();
     afterZoom.current = null;
     if (view) {
-      const page = clamp(view.page, 0, sizes.length - 1);
-      el.scrollTop = (layout.tops[page] + view.offsetInPage * sizes[page].height) * layout.scale;
-      el.scrollLeft = (view.offsetX ?? 0) * layout.contentW;
+      scrollToView(el, view, layout, sizes);
     } else if (ps) {
       el.scrollLeft = ps.left;
       el.scrollTop = ps.top;
     } else if (before && before.layout !== layout && before.doc === doc) {
       // Girou o iPad, abriu o painel ou o tamanho real de uma página chegou: fica no mesmo lugar.
-      const at = lastTop.current / before.layout.scale;
-      const page = pageAt(before.layout.tops, at);
-      el.scrollTop = (layout.tops[page] + (at - before.layout.tops[page])) * layout.scale;
+      const was = lastView.current;
+      if (was && zoom > 1.02) {
+        // Com zoom, o que se olha está no meio da tela.
+        const at = keepCenter(before.layout, was, layout, { w: el.clientWidth, h: el.clientHeight, pad: barH.current });
+        el.scrollLeft = at.left;
+        el.scrollTop = at.top;
+      } else {
+        const at = lastTop.current / before.layout.scale;
+        const page = pageAt(before.layout.tops, at);
+        el.scrollTop = (layout.tops[page] + (at - before.layout.tops[page])) * layout.scale;
+      }
     }
     updateRange();
-  }, [layout, sizes, doc, updateRange]);
+  }, [layout, sizes, doc, zoom, updateRange]);
 
   // Guardar posição de leitura (com atraso, para não gravar a cada pixel).
   const viewTimer = useRef<number | undefined>(undefined);
-  const writeView = async () => {
+  const viewNow = (): ViewState | null => {
     const el = scrollRef.current;
-    if (!el || !layout || !loaded) return;
-    const top = el.scrollTop / layout.scale;
-    const page = pageAt(layout.tops, top);
-    // Negativo só na margem acima da primeira página.
-    const offsetInPage = clamp((top - layout.tops[page]) / loaded.sizes[page].height, -0.1, 1);
-    furthest.current = Math.max(furthest.current, page);
-    await store.setView(entry.id, {
+    if (!el || !layout || !loaded) return null;
+    // A página do rodapé. A tela costuma começar um pouco antes dela: o desvio fica negativo.
+    const page = pageShown(layout, el.scrollTop, el.clientHeight);
+    return {
       page,
       zoom,
-      offsetInPage,
+      offsetInPage: (el.scrollTop / layout.scale - layout.tops[page]) / loaded.sizes[page].height,
       offsetX: el.scrollLeft / layout.contentW,
       updatedAt: Date.now(),
       pageCount: loaded.sizes.length,
-      furthestPage: furthest.current,
-    });
+    };
+  };
+  const writeView = async () => {
+    const view = viewNow();
+    if (!view) return;
+    furthest.current = Math.max(furthest.current, view.page);
+    await store.setView(entry.id, { ...view, furthestPage: furthest.current });
   };
   useEffect(() => {
     writeViewRef.current = writeView;
@@ -286,9 +311,53 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     onTap: () => setImmersive((v) => !v),
     undo: settings.twoFingerUndo,
     redo: settings.threeFingerRedo,
-    onUndo: () => loaded?.ink.undo(),
-    onRedo: () => loaded?.ink.redo(),
+    onUndo: () => loaded && stepHistory(loaded.ink, 'undo'),
+    onRedo: () => loaded && stepHistory(loaded.ink, 'redo'),
   });
+  useMenuPassThrough();
+
+  // Desfazer ou refazer algo fora da vista: a tela vai até lá.
+  const showChange = async (index: number, area: Bounds) => {
+    if (!doc) return;
+    const vp = (await doc.getPage(index + 1)).getViewport({ scale: 1 });
+    const el = scrollRef.current;
+    if (!el || !layout || !sizes) return;
+    const [x0, y0] = vp.convertToViewportPoint(area[0], area[1]) as [number, number];
+    const [x1, y1] = vp.convertToViewportPoint(area[2], area[3]) as [number, number];
+    const { scale } = layout;
+    const top = (layout.tops[index] + Math.min(y0, y1)) * scale;
+    const bottom = (layout.tops[index] + Math.max(y0, y1)) * scale;
+    const viewBottom = el.scrollTop + el.clientHeight - barH.current;
+    if (bottom < el.scrollTop || top > viewBottom) el.scrollTop = Math.max(0, top - el.clientHeight / 3);
+    const inset = ((layout.maxW + 2 * MARGIN - sizes[index].width) / 2) * scale;
+    const left = inset + Math.min(x0, x1) * scale;
+    const right = inset + Math.max(x0, x1) * scale;
+    if (layout.contentW > el.clientWidth && (right < el.scrollLeft || left > el.scrollLeft + el.clientWidth)) {
+      el.scrollLeft = Math.max(0, (left + right - el.clientWidth) / 2);
+    }
+  };
+  const showChangeRef = useRef(showChange);
+  useEffect(() => {
+    showChangeRef.current = showChange;
+  });
+  const ink = loaded?.ink;
+  const pages = sizes?.length ?? 0;
+  useEffect(() => (ink ? watchHistory(ink, pages, (page, area) => void showChangeRef.current(page, area)) : undefined), [ink, pages]);
+
+  // O botão de voltar some sozinho.
+  useEffect(() => {
+    if (!jump) return;
+    const timer = window.setTimeout(() => setJump(null), JUMP_MS);
+    return () => window.clearTimeout(timer);
+  }, [jump]);
+  const jumpBack = () => {
+    const el = scrollRef.current;
+    if (!jump || !el || !layout || !sizes) return;
+    setJump(null);
+    if (jump.zoom === zoom) return scrollToView(el, jump, layout, sizes);
+    restoreTo.current = jump;
+    setZoom(jump.zoom);
+  };
 
   // Aviso de PDF protegido: aparece ao abrir e some sozinho.
   useEffect(() => {
@@ -307,8 +376,14 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     const el = scrollRef.current;
     if (!el || !layout || !loaded) return;
     const page = clamp(n, 0, loaded.sizes.length - 1);
+    const from = viewNow();
+    const topBefore = el.scrollTop;
     el.scrollTop = (layout.tops[page] - MARGIN / 2) * layout.scale;
     setGotoOpen(false);
+    // Vários saltos seguidos, sem ler no meio: vale o lugar de onde a leitura saiu.
+    const passing = from && landed.current?.top === topBefore && landed.current.zoom === zoom;
+    landed.current = { top: el.scrollTop, zoom };
+    if (from && from.page !== page) setJump((old) => (old && passing ? { ...old } : from));
   };
 
   const zoomBy = (f: number) => {
@@ -321,7 +396,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     const cx = el.scrollLeft + el.clientWidth / 2 - ml;
     const cy = el.scrollTop + el.clientHeight / 2 - barH.current;
     const ml2 = Math.max(0, (el.clientWidth - layout.contentW * k) / 2);
-    pendingScroll.current = { left: Math.max(0, cx * k + ml2 - el.clientWidth / 2), top: Math.max(0, cy * k + barH.current - el.clientHeight / 2) };
+    pendingScroll.current = { left: clamp(cx * k + ml2 - el.clientWidth / 2, 0, Math.max(0, layout.contentW * k - el.clientWidth)), top: Math.max(0, cy * k + barH.current - el.clientHeight / 2) };
     setZoom(next);
   };
 
@@ -343,15 +418,16 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
         settings={settings}
         ink={loaded?.ink}
         status={status}
+        readOnly={!!readOnly}
+        sync={services.sync}
         onBack={goBack}
         onMenu={setMenu}
-        onConnect={() => void services.sync.connect()}
       />
 
       {gotoOpen && <GoToPage count={pageCount} current={currentPage} onGo={goToPage} onCancel={() => setGotoOpen(false)} />}
 
       <div className="editor-body">
-        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} current={currentPage} onGo={goToPage} />}
+        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} ink={loaded.ink} hiddenVersion={hiddenVersion} current={currentPage} onGo={goToPage} />}
 
         <div className="desk">
           {loadError ? (
@@ -409,6 +485,13 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
             <p className="reader-note" role="status">
               {readOnly}
             </p>
+          )}
+
+          {jump && (
+            <button className="jump-back" onClick={jumpBack}>
+              <Icon name="chevron-left" size={18} />
+              Voltar à {jump.page + 1}
+            </button>
           )}
 
           {loaded && (

@@ -319,7 +319,7 @@ export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], 
       if (a.kind === 'ink' && a.tool === 'highlighter') dict.set(PDFName.of('CA'), PDFNumber.of(TOOL_STYLE.highlighter.opacity));
     }
     dict.set(NM, PDFString.of(`${APP_ANNOTATION_PREFIX}${a.id}`));
-    dict.set(PDFName.of('T'), PDFString.of('Margem'));
+    dict.set(PDFName.of('T'), PDFString.of('Acanto'));
     dict.set(PDFName.of('M'), PDFString.fromDate(new Date(a.createdAt || Date.now())));
     dict.set(DATA_KEY, toData(a));
     page.node.addAnnot(ctx.register(dict));

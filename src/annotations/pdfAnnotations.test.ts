@@ -14,7 +14,7 @@ async function annotsOf(bytes: Uint8Array, page = 0): Promise<PDFDict[]> {
   return Array.from({ length: arr.size() }, (_, i) => arr.lookup(i, PDFDict));
 }
 
-/** PDF com anotações "de outro app" (sem a marca do Margem): um grifo e uma nota. */
+/** PDF com anotações "de outro app" (sem a marca do app): um grifo e uma nota. */
 async function pdfWithForeignAnnotation(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const page = doc.addPage([595, 842]);
@@ -155,6 +155,17 @@ describe('gravar e ler anotações no PDF', () => {
     page.node.addAnnot(doc.context.register(annot));
     const [old] = await extractAnnotations(await doc.save());
     expect(old.annotation).toMatchObject({ id: 'antigo', kind: 'ink', color: '#ff0000', width: 2 });
+  });
+
+  it('reconhece e apaga anotações gravadas quando o app tinha outro nome', async () => {
+    const all = sampleOfEveryKind(0);
+    const doc = await PDFDocument.load(await write(await makePdf(1), all));
+    const list = doc.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
+    for (let i = 0; i < list.size(); i++) list.lookup(i, PDFDict).set(PDFName.of('T'), PDFString.of('Margem'));
+    const old = await doc.save();
+    const back = await extractAnnotations(old);
+    expect(back.map((b) => b.annotation)).toEqual(all);
+    expect(await annotsOf(await write(old, [], all.map((a) => ({ id: a.id }))))).toHaveLength(0);
   });
 
   it('texto com caracteres fora da fonte padrão não quebra a gravação', async () => {

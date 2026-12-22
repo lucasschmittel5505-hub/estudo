@@ -21,6 +21,22 @@ describe('desfazer e refazer', () => {
     expect(store.all()).toEqual([moved]);
   });
 
+  it('os botões já veem o estado certo no aviso', () => {
+    const store = new DocumentStore([], true);
+    store.add(makeInk(0));
+    store.add(makeInk(0));
+    let seen: boolean[] = [];
+    store.subscribe(() => (seen = [store.canUndo(), store.canRedo()]));
+    store.undo();
+    expect(seen).toEqual([true, true]);
+    store.undo();
+    expect(seen).toEqual([false, true]);
+    store.redo();
+    expect(seen).toEqual([true, true]);
+    store.redo();
+    expect(seen).toEqual([true, false]);
+  });
+
   it('cada mudança sobe a revisão', () => {
     const store = new DocumentStore();
     const r0 = store.revision;

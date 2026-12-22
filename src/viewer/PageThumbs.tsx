@@ -1,16 +1,31 @@
 /**
  * Painel de miniaturas. Só desenha as miniaturas que estão à vista, bem pequenas,
- * e libera a memória das que saem da tela.
+ * e libera a memória das que saem da tela. A imagem da página fica guardada enquanto a
+ * miniatura aparece: quando as marcas mudam, só elas são desenhadas de novo.
  */
 import { memo, useEffect, useRef } from 'react';
 
+import type { DocumentStore } from '../annotations/documentStore';
 import { activity } from './activity';
+import { drawAnnotation, mergeHighlights } from './canvasRender';
 import { releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy } from './pdfjs';
 import { enqueue, PRIORITY } from './renderQueue';
 
 const THUMB_W = 104;
+/** As marcas novas entram na miniatura depois desta pausa. */
+const MARKS_MS = 700;
 
-export function PageThumbs({ doc, sizes, current, onGo }: { doc: PDFDocumentProxy; sizes: PageSize[]; current: number; onGo: (i: number) => void }) {
+type Props = {
+  doc: PDFDocumentProxy;
+  sizes: PageSize[];
+  ink: DocumentStore;
+  /** Muda quando anotações do arquivo passam a ser desenhadas pelo app (e não pelo pdf.js). */
+  hiddenVersion: number;
+  current: number;
+  onGo: (i: number) => void;
+};
+
+export function PageThumbs({ doc, sizes, ink, hiddenVersion, current, onGo }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
 
   // Mantém a página atual visível no painel.
@@ -30,7 +45,7 @@ export function PageThumbs({ doc, sizes, current, onGo }: { doc: PDFDocumentProx
       <div className="thumbs-list" ref={listRef}>
         {sizes.map((s, i) => (
           <button key={i} data-thumb={i} className={i === current ? 'thumb-item on' : 'thumb-item'} onClick={() => onGo(i)} aria-label={`Ir para a página ${i + 1}`}>
-            <Thumb doc={doc} index={i} size={s} />
+            <Thumb doc={doc} index={i} size={s} ink={ink} hiddenVersion={hiddenVersion} />
             <span className="thumb-num">{i + 1}</span>
           </button>
         ))}
@@ -39,7 +54,9 @@ export function PageThumbs({ doc, sizes, current, onGo }: { doc: PDFDocumentProx
   );
 }
 
-const Thumb = memo(function Thumb({ doc, index, size }: { doc: PDFDocumentProxy; index: number; size: PageSize }) {
+type ThumbProps = { doc: PDFDocumentProxy; index: number; size: PageSize; ink: DocumentStore; hiddenVersion: number };
+
+const Thumb = memo(function Thumb({ doc, index, size, ink, hiddenVersion }: ThumbProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   const h = (size.height / size.width) * THUMB_W;
 
@@ -47,9 +64,34 @@ const Thumb = memo(function Thumb({ doc, index, size }: { doc: PDFDocumentProxy;
     const canvas = ref.current;
     if (!canvas) return;
     let cancel: (() => void) | null = null;
+    /** A página sem as marcas, e a conta de pontos do PDF para pixels dela. */
+    let base: { image: HTMLCanvasElement; scale: number; transform: number[] } | null = null;
+    let timer = 0;
+    const paint = () => {
+      const c2d = base && canvas.getContext('2d');
+      if (!base || !c2d) return;
+      const { image, scale, transform } = base;
+      const [a, b, c, d, e, f] = transform;
+      const toCss = (p: { x: number; y: number }) => ({ x: a * p.x + c * p.y + e, y: b * p.x + d * p.y + f });
+      if (canvas.width !== image.width || canvas.height !== image.height) {
+        canvas.width = image.width;
+        canvas.height = image.height;
+      }
+      c2d.drawImage(image, 0, 0);
+      for (const mark of mergeHighlights(ink.forPage(index))) {
+        // Grifo multiplica: a letra continua preta por baixo.
+        const light = mark.kind === 'highlight' || (mark.kind === 'ink' && mark.tool === 'highlighter');
+        c2d.globalCompositeOperation = light ? 'multiply' : 'source-over';
+        drawAnnotation(c2d, mark, toCss, scale);
+      }
+      c2d.globalCompositeOperation = 'source-over';
+    };
     const clear = () => {
       cancel?.();
       cancel = null;
+      window.clearTimeout(timer);
+      if (base) releaseCanvas(base.image);
+      base = null;
       canvas.width = 0;
       canvas.height = 0;
     };
@@ -63,12 +105,11 @@ const Thumb = memo(function Thumb({ doc, index, size }: { doc: PDFDocumentProxy;
             async (signal) => {
               const page = await doc.getPage(index + 1);
               const dpr = Math.min(2, window.devicePixelRatio || 1);
-              const drawn = await renderPage(page, (THUMB_W / size.width) * dpr, signal, { background: '#ffffff' });
-              if (!drawn) return;
-              canvas.width = drawn.width;
-              canvas.height = drawn.height;
-              canvas.getContext('2d')?.drawImage(drawn, 0, 0);
-              releaseCanvas(drawn);
+              const scale = (THUMB_W / size.width) * dpr;
+              const image = await renderPage(page, scale, signal, { background: '#ffffff' });
+              if (!image) return;
+              base = { image, scale, transform: page.getViewport({ scale }).transform };
+              paint();
             },
           );
         }
@@ -76,11 +117,17 @@ const Thumb = memo(function Thumb({ doc, index, size }: { doc: PDFDocumentProxy;
       { rootMargin: '300px 0px' },
     );
     io.observe(canvas);
+    const off = ink.subscribePage(index, () => {
+      if (!base) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => activity.whenFree(paint), MARKS_MS);
+    });
     return () => {
+      off();
       io.disconnect();
       clear();
     };
-  }, [doc, index, size]);
+  }, [doc, index, size, ink, hiddenVersion]);
 
   return <canvas ref={ref} className="thumb-canvas" style={{ width: THUMB_W, height: h }} />;
 });

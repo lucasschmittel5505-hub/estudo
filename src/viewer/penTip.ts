@@ -1,47 +1,54 @@
 /**
  * Ponta provisória da caneta: um canvas pequeno que anda junto com ela e mostra o pedaço
- * que ainda não virou tinta (o fim da curva, o ponto real e a previsão do sistema para
+ * que ainda não virou tinta (o fim da curva, a ponta afinada e a previsão do sistema para
  * o próximo quadro). É refeito a cada movimento, então nunca deixa rastro no traço.
  */
-import type { Pt } from '../annotations/model';
-import { screenDensity } from './pageLayers';
+import type { Bounds } from '../annotations/model';
 
-/** Lado do canvas, em pixels da tela. */
-const SIDE = 224;
+/** Lado do canvas, em pixels dele: dobra só se o pedaço não couber (muito zoom). */
+const SIDE = 448;
+const MAX_SIDE = 3584;
 
-export type Tip = { from: Pt; via: Pt[]; width: number; color: string };
-
-export function drawTip(canvas: HTMLCanvasElement, tip: Tip, cssW: number, cssH: number) {
-  const k = screenDensity();
-  if (canvas.width !== SIDE * k) canvas.width = canvas.height = SIDE * k;
+/**
+ * Desenha a ponta na mesma grade de pixels da camada viva (grid): ao soltar, o traço
+ * definitivo cai exatamente nos mesmos pixels.
+ */
+export function drawTip(canvas: HTMLCanvasElement, grid: DOMMatrix, area: Bounds, cssW: number, cssH: number, draw: (c2d: CanvasRenderingContext2D) => void) {
+  const x = Math.floor(area[0] * grid.a + grid.e);
+  const y = Math.floor(area[1] * grid.d + grid.f);
+  const need = Math.max(area[2] * grid.a + grid.e - x, area[3] * grid.d + grid.f - y) + 2;
+  let side = Math.max(SIDE, canvas.width);
+  while (side < need && side < MAX_SIDE) side *= 2;
+  if (canvas.width !== side) canvas.width = canvas.height = side;
   const c2d = canvas.getContext('2d');
   if (!c2d) return;
-  const x = Math.round((tip.from.x - SIDE / 2) * k) / k;
-  const y = Math.round((tip.from.y - SIDE / 2) * k) / k;
   c2d.setTransform(1, 0, 0, 1, 0, 0);
-  c2d.clearRect(0, 0, canvas.width, canvas.height);
-  c2d.setTransform(k, 0, 0, k, -x * k, -y * k);
+  c2d.clearRect(0, 0, side, side);
+  c2d.setTransform(grid.a, 0, 0, grid.d, grid.e - x, grid.f - y);
   c2d.save();
   c2d.beginPath();
   c2d.rect(0, 0, cssW, cssH);
   c2d.clip();
-  c2d.strokeStyle = tip.color;
-  c2d.lineWidth = tip.width;
-  c2d.lineCap = 'round';
-  c2d.lineJoin = 'round';
-  c2d.beginPath();
-  c2d.moveTo(tip.from.x, tip.from.y);
-  const v = tip.via;
-  for (let i = 0; i < v.length - 1; i++) c2d.quadraticCurveTo(v[i].x, v[i].y, (v[i].x + v[i + 1].x) / 2, (v[i].y + v[i + 1].y) / 2);
-  c2d.lineTo(v[v.length - 1].x, v[v.length - 1].y);
-  c2d.stroke();
+  draw(c2d);
   c2d.restore();
-  canvas.style.transform = `translate(${x}px, ${y}px)`;
+  canvas.style.width = `${side / grid.a}px`;
+  canvas.style.height = `${side / grid.d}px`;
+  canvas.style.transform = `translate(${(x - grid.e) / grid.a}px, ${(y - grid.f) / grid.d}px)`;
   canvas.style.visibility = 'visible';
 }
 
 export function hideTip(canvas: HTMLCanvasElement | null) {
-  if (canvas) canvas.style.visibility = 'hidden';
+  if (!canvas) return;
+  canvas.style.visibility = 'hidden';
+  // Mesmo escondida ela conta na área de rolagem: volta para dentro da página.
+  canvas.style.transform = '';
+}
+
+/** O zoom mudou: o tamanho da ponta, em pixels do zoom anterior, não vale mais. */
+export function resetTip(canvas: HTMLCanvasElement | null) {
+  if (!canvas) return;
+  canvas.removeAttribute('style');
+  if (canvas.width > SIDE) canvas.width = canvas.height = 0;
 }
 
 /**

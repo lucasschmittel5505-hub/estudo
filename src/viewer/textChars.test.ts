@@ -175,3 +175,29 @@ describe('texto girado', () => {
     expect(build([item('rascunho', 100, 100, { transform: [7, 7, -7, 7, 100, 100] })]).lines).toHaveLength(0);
   });
 });
+
+describe('prévia que segue a caneta', () => {
+  const at = (path: [number, number][]) => {
+    const [first, ...rest] = path.map(([x, y]) => ({ x, y }));
+    const t = new HighlightTracker(build([line1, line2, line3]), first, 7);
+    for (const p of rest) t.move(p);
+    return t.strips(rest[rest.length - 1], 1).map((s) => [Math.round(s.a), Math.round(s.b), s.live]);
+  };
+
+  it('a borda fica na caneta, no meio da palavra, e o começo encaixa', () => {
+    expect(at([[112, MID], [160, MID], [184, MID]])).toEqual([[110, 184, 'b']]);
+  });
+
+  it('para trás, a borda viva é a do começo', () => {
+    expect(at([[195, MID], [160, MID], [133, MID]])).toEqual([[133, 200, 'a']]);
+  });
+
+  it('na linha de baixo, a de cima vai até o fim', () => {
+    const strips = at([[112, MID], [150, MID], [150, 691], [137, 691]]);
+    expect(strips).toEqual([[110, 200, null], [100, 137, 'b']]);
+  });
+
+  it('não passa do fim da linha', () => {
+    expect(at([[112, MID], [180, MID], [260, MID]])).toEqual([[110, 200, 'b']]);
+  });
+});

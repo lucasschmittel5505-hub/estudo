@@ -1,4 +1,4 @@
-# Margem
+# Acanto
 
 Leitor e caderno de PDFs de estudo para iPad e iPhone, ligado ao Google Drive.
 Roda no Safari como app da tela de início (PWA), sem custo.

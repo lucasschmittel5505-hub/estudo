@@ -2,16 +2,15 @@
 import type { ReactNode } from 'react';
 
 import { startLogin } from '../auth/googleAuth';
-import { TopStrip } from './Sheet';
+import initial from './acanto.svg';
 
-/** Página de rosto: a folhagem na margem, o texto limpo ao lado. */
+/** Página de rosto: a inicial ornamentada e o texto limpo. */
 function TitlePage({ children }: { children: ReactNode }) {
   return (
     <div className="welcome">
-      <TopStrip />
-      <div className="willow" aria-hidden="true" />
       <main className="welcome-text">
-        <h1>Margem</h1>
+        <img className="initial" src={initial} alt="" width={132} height={132} />
+        <h1>Acanto</h1>
         {children}
       </main>
     </div>

@@ -17,10 +17,10 @@ export default defineConfig({
     VitePWA({
       // A versão nova só entra quando o app decide (ver src/sync/appUpdate.ts): nunca no meio do uso.
       registerType: 'prompt',
-      includeAssets: ['icons/icon-180.png'],
+      includeAssets: ['icons/acanto-180.png'],
       manifest: {
-        name: 'Margem',
-        short_name: 'Margem',
+        name: 'Acanto',
+        short_name: 'Acanto',
         description: 'Leitor e caderno de PDFs de estudo, ligado ao Google Drive.',
         lang: 'pt-BR',
         display: 'standalone',
@@ -30,9 +30,9 @@ export default defineConfig({
         background_color: '#fafbf9',
         theme_color: '#fafbf9',
         icons: [
-          { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: 'icons/acanto-192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'icons/acanto-512.png', sizes: '512x512', type: 'image/png' },
+          { src: 'icons/acanto-recorte-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {

@@ -17,12 +17,15 @@ export function Popover({
   children,
   className = '',
   label,
+  side,
 }: {
   anchor: Anchor;
   onClose: () => void;
   children: ReactNode;
   className?: string;
   label?: string;
+  /** Abre ao lado (barra em pé), para onde houver mais espaço. */
+  side?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -34,12 +37,19 @@ export function Popover({
     const h = el.offsetHeight;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    if (side) {
+      const right = vw - anchor.right > anchor.left;
+      const x = right ? anchor.right + 12 : anchor.left - w - 12;
+      const y = (anchor.top + anchor.bottom) / 2 - h / 2;
+      setPos({ top: Math.max(10, Math.min(vh - h - 10, y)), left: Math.max(10, Math.min(vw - w - 10, x)) });
+      return;
+    }
     const center = (anchor.left + anchor.right) / 2;
     const left = Math.min(vw - w - 10, Math.max(10, center - w / 2));
     const below = anchor.bottom + 8;
     const top = below + h > vh - 10 && anchor.top - h - 8 > 10 ? anchor.top - h - 8 : Math.min(below, vh - h - 10);
     setPos({ top: Math.max(10, top), left });
-  }, [anchor]);
+  }, [anchor, side]);
 
   return createPortal(
     <div

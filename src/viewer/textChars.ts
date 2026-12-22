@@ -9,6 +9,7 @@
  * Assim o texto girado (páginas deitadas) segue as mesmas contas.
  */
 import type { Bounds, Pt } from '../annotations/model';
+import type { Strip } from './highlightFlow';
 
 type Item = { str: string; transform: number[]; width: number; height: number; fontName?: string };
 type Style = { fontFamily?: string; ascent?: number; descent?: number; vertical?: boolean };
@@ -251,6 +252,7 @@ function separate(lines: TextLine[]) {
   }
 }
 
+const lineRect = (l: TextLine, u0: number, u1: number) => toBounds(u0, u1, l.v0, l.v1, l.dir);
 const center = (l: TextLine) => (l.v0 + l.v1) / 2;
 const height = (l: TextLine) => l.v1 - l.v0;
 const sameRow = (a: TextLine, b: TextLine) => a.dir === b.dir && Math.abs(center(a) - center(b)) < Math.min(height(a), height(b)) * 0.5;
@@ -292,25 +294,20 @@ function mostTouched(line: TextLine, lo: number, hi: number): Word | null {
   return most > 0 ? best : null;
 }
 
-/** Faixas do grifo (uma por linha) entre onde a caneta desceu e onde está. */
-export function selectWords(text: PageText, from: Spot, to: Spot): Bounds[] {
-  const out: Bounds[] = [];
-  const add = (l: TextLine, w: Word | null) => {
-    if (w) out.push(toBounds(w.u0, w.u1, l.v0, l.v1, l.dir));
-  };
+/** Trecho de uma linha por onde a caneta passou, de lo a hi (infinito: até a ponta da linha). */
+type Span = { line: TextLine; lo: number; hi: number };
+/** forward: a caneta anda no sentido da leitura (a borda viva é a do fim). */
+type Path = { spans: Span[]; forward: boolean; row: boolean };
 
+/** Linhas entre onde a caneta desceu e onde está. */
+function pathBetween(text: PageText, from: Spot, to: Spot): Path {
+  const spans: Span[] = [];
   if (sameRow(from.line, to.line)) {
     // Na mesma altura: só o que ficou embaixo do caminho (mesmo passando de uma célula a outra).
     const lo = Math.min(from.u, to.u);
     const hi = Math.max(from.u, to.u);
-    const forward = to.u >= from.u;
-    for (const l of text.lines) {
-      if (l === from.line || l === to.line || sameRow(l, from.line)) {
-        add(l, covered(l, lo, hi, forward ? NEED_START : NEED_END, forward ? NEED_END : NEED_START));
-      }
-    }
-    if (!out.length) add(from.line, mostTouched(from.line, lo, hi));
-    return out;
+    for (const line of text.lines) if (line === from.line || line === to.line || sameRow(line, from.line)) spans.push({ line, lo, hi });
+    return { spans, forward: to.u >= from.u, row: true };
   }
 
   // Linhas diferentes: seleção contínua, na ordem de leitura.
@@ -318,17 +315,15 @@ export function selectWords(text: PageText, from: Spot, to: Spot): Bounds[] {
   const at = (l: TextLine) => text.lines.indexOf(l);
   const forward = sameColumn ? center(from.line) > center(to.line) : at(from.line) < at(to.line);
   const [first, last] = forward ? [from, to] : [to, from];
-  const needFirst = forward ? NEED_START : NEED_END;
-  const needLast = forward ? NEED_END : NEED_START;
 
   if (!sameColumn) {
     // De uma coluna para outra: a ordem em que o PDF escreveu o texto.
     for (let i = at(first.line); i <= at(last.line); i++) {
       const l = text.lines[i];
       if (l.dir !== first.line.dir) continue;
-      add(l, covered(l, l === first.line ? first.u : -Infinity, l === last.line ? last.u : Infinity, needFirst, needLast));
+      spans.push({ line: l, lo: l === first.line ? first.u : -Infinity, hi: l === last.line ? last.u : Infinity });
     }
-    return out;
+    return { spans, forward, row: false };
   }
   const u0 = Math.min(first.line.u0, last.line.u0);
   const u1 = Math.max(first.line.u1, last.line.u1);
@@ -341,9 +336,37 @@ export function selectWords(text: PageText, from: Spot, to: Spot): Bounds[] {
     if (!inFirst && !inLast && !(center(l) < top && center(l) > bottom)) continue;
     // Fica na coluna: linhas ao lado, fora da largura do trecho, não entram.
     if (l !== first.line && l !== last.line && Math.min(l.u1, u1) - Math.max(l.u0, u0) < (l.u1 - l.u0) * 0.5) continue;
-    add(l, covered(l, inFirst ? first.u : -Infinity, inLast ? last.u : Infinity, needFirst, needLast));
+    spans.push({ line: l, lo: inFirst ? first.u : -Infinity, hi: inLast ? last.u : Infinity });
+  }
+  return { spans, forward, row: false };
+}
+
+/** O que cada linha pega, já no limite das palavras: é o grifo que fica gravado. */
+function selectWords({ spans, forward, row }: Path, anchor: TextLine): Map<TextLine, Word> {
+  const out = new Map<TextLine, Word>();
+  const [needLo, needHi] = forward ? [NEED_START, NEED_END] : [NEED_END, NEED_START];
+  for (const { line, lo, hi } of spans) {
+    const w = covered(line, lo, hi, needLo, needHi);
+    if (w) out.set(line, w);
+  }
+  if (row && !out.size && spans.length) {
+    const w = mostTouched(anchor, spans[0].lo, spans[0].hi);
+    if (w) out.set(anchor, w);
   }
   return out;
+}
+
+/** Borda do começo, na prévia: encaixa na primeira palavra que vai entrar, se a caneta já chegou a ela. */
+function startEdge(line: TextLine, start: number, pen: number, forward: boolean): number {
+  const s = forward ? 1 : -1;
+  for (const w of forward ? line.words : [...line.words].reverse()) {
+    const [near, far] = forward ? [w.u0, w.u1] : [w.u1, w.u0];
+    if ((far - start) * s <= 0) continue;
+    const inside = (start - near) * s > 0;
+    if (inside && (far - start) * s < NEED_START * (w.u1 - w.u0)) continue;
+    return inside || (pen - near) * s >= 0 ? near : start;
+  }
+  return start;
 }
 
 /**
@@ -358,6 +381,8 @@ export class HighlightTracker {
   private locked = false;
   private sum = 0;
   private count = 0;
+  private path: Path | null = null;
+  private words = new Map<TextLine, Word>();
 
   /** reach: folga, em pontos, para achar a linha quando a caneta desce ao lado do texto. */
   constructor(
@@ -414,6 +439,46 @@ export class HighlightTracker {
       const away = Math.abs(now.v - center(focus)) - Math.abs(now.v - center(cand.line));
       if (sameRow(cand.line, focus) || away > height(focus) * 0.6) this.focus = cand.line;
     }
-    return selectWords(this.text, { line: this.anchor, u: start.u }, { line: this.focus!, u: now.u });
+    this.path = pathBetween(this.text, { line: this.anchor, u: start.u }, { line: this.focus!, u: now.u });
+    this.words = selectWords(this.path, this.anchor);
+    return [...this.words].map(([l, w]) => lineRect(l, w.u0, w.u1));
+  }
+
+  /** Limites definitivos de cada linha (as mesmas faixas que move devolveu). */
+  finals(): Map<unknown, [number, number]> {
+    const out = new Map<unknown, [number, number]>();
+    for (const [line, w] of this.words) out.set(line, [w.u0, w.u1]);
+    return out;
+  }
+
+  /**
+   * Faixas para mostrar enquanto a caneta anda: a borda viva fica na caneta (tip, que pode
+   * ser um ponto previsto), sem esperar a palavra. px: pontos por pixel da tela.
+   */
+  strips(tip: Pt, px: number): Strip[] {
+    if (!this.path || !this.anchor) return [];
+    const { spans, forward } = this.path;
+    const start = toUV(this.from, this.anchor.dir).u;
+    const pen = toUV(tip, this.anchor.dir).u;
+    const out: Strip[] = [];
+    for (const { line, lo, hi } of spans) {
+      if (lo >= line.u1 || hi <= line.u0) continue;
+      const clamp = (u: number) => Math.min(line.u1, Math.max(line.u0, u));
+      const begins = Number.isFinite(forward ? lo : hi);
+      const ends = Number.isFinite(forward ? hi : lo);
+      const [head, tail] = forward ? [line.u0, line.u1] : [line.u1, line.u0];
+      const first = begins ? clamp(startEdge(line, start, ends ? pen : tail, forward)) : head;
+      const end = ends ? clamp(pen) : tail;
+      out.push({
+        key: line,
+        a: forward ? Math.min(first, end) : end,
+        b: forward ? end : Math.max(first, end),
+        live: ends ? (forward ? 'b' : 'a') : null,
+        origin: begins ? clamp(start) : head,
+        rect: (u0, u1) => lineRect(line, u0, u1),
+        px,
+      });
+    }
+    return out;
   }
 }

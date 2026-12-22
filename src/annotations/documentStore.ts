@@ -231,15 +231,16 @@ export class DocumentStore {
   undo() {
     const step = this.undoStack.pop();
     if (!step) return;
-    this.apply({ removed: step.added, added: step.removed }, false);
+    // Empilha antes de avisar: os botões leem canRedo() no aviso.
     this.redoStack.push(step);
+    this.apply({ removed: step.added, added: step.removed }, false);
   }
 
   redo() {
     const step = this.redoStack.pop();
     if (!step) return;
-    this.apply(step, false);
     this.undoStack.push(step);
+    this.apply(step, false);
   }
 
   subscribePage(page: number, fn: Listener): () => void {

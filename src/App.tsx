@@ -4,6 +4,7 @@ import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/
 import { LibraryScreen, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
 import { createServices, type Services } from './services';
 import { noteWhere, takeWhere } from './sync/resume';
+import { LogoutSheet } from './ui/LogoutSheet';
 import { LoginScreen, SetupScreen } from './ui/Welcome';
 import { useIdleChores } from './useIdleChores';
 
@@ -42,6 +43,7 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(entered ? loginMessage : null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
     if (entered) startServices().then(setServices, setFailed);
@@ -95,21 +97,26 @@ export default function App() {
   );
   if (!services) return spinner;
 
+  const leave = () => setLeaving(true);
   const settingsSheet = settingsOpen && (
     <Suspense fallback={null}>
       <SettingsSheet
         offline={services.offline}
         onClose={() => setSettingsOpen(false)}
-        onLogout={
-          demo
-            ? undefined
-            : () => {
-                logout();
-                location.reload();
-              }
-        }
+        onLogout={leave}
       />
     </Suspense>
+  );
+
+  const logoutSheet = leaving && (
+    <LogoutSheet
+      sync={services.sync}
+      onClose={() => setLeaving(false)}
+      onConfirm={() => {
+        if (!demo) logout();
+        location.reload();
+      }}
+    />
   );
 
   if (current) {
@@ -123,6 +130,7 @@ export default function App() {
           onSettings={() => setSettingsOpen(true)}
         />
         {settingsSheet}
+        {logoutSheet}
       </Suspense>
     );
   }
@@ -134,11 +142,13 @@ export default function App() {
         onPlace={setPlace}
         onOpen={open}
         onSettings={() => setSettingsOpen(true)}
+        onLogout={leave}
         refreshKey={refreshKey}
         notice={notice}
         onDismissNotice={() => setNotice(null)}
       />
       {settingsSheet}
+      {logoutSheet}
     </>
   );
 }

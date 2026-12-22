@@ -77,8 +77,6 @@
 
 .page > .page-tip {
   z-index: 4;
-  width: 224px;
-  height: 224px;
   visibility: hidden;
   will-change: transform;
 }
@@ -90,6 +88,67 @@
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+
+/* Menu aberto: a caneta chega à página e já escreve (menuPass.ts fecha o menu). */
+body:has(.reader) .popover-backdrop {
+  pointer-events: none;
+}
+
+body:has(.reader) .popover {
+  pointer-events: auto;
+}
+
+/* Depois de um salto: volta ao lugar de antes. No canto livre, abaixo da barra solta. */
+.jump-back {
+  position: absolute;
+  left: calc(12px + env(safe-area-inset-left));
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--fill-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: jump-back-in 0.16s ease-out;
+}
+
+@keyframes jump-back-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.immersive .jump-back {
+  visibility: hidden;
+}
+
+/* Tela estreita: o rodapé toma a largura toda, o botão sobe um andar. */
+@media (max-width: 700px) {
+  .jump-back {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+
+  .reader:has(.toolbar:is(.dock-bottom, .dock-bottom-left, .dock-bottom-right)) .jump-back {
+    bottom: calc(132px + env(safe-area-inset-bottom));
+  }
+
+  .reader:has(.toolbar.dock-left) .jump-back {
+    left: calc(72px + env(safe-area-inset-left));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jump-back {
+    animation: none;
+  }
 }
 
 /* PDF protegido: o motivo de a caneta não escrever, some sozinho. */

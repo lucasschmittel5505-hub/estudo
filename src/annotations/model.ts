@@ -30,6 +30,11 @@ export type InkAnnotation = Base & {
   /** Espessura em pontos do PDF. */
   width: number;
   points: InkPoint[];
+  /**
+   * Pedaço que sobrou da borracha: quanto do traço original havia antes e depois dele
+   * (em pontos). Assim só as pontas originais são afinadas, e não as do corte.
+   */
+  cut?: [before: number, after: number];
 };
 
 export type ShapeAnnotation = Base & {
