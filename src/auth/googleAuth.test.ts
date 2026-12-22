@@ -15,7 +15,7 @@ beforeEach(() => {
     setItem: (k: string, v: string) => void data.set(k, v),
     removeItem: (k: string) => void data.delete(k),
   });
-  vi.stubGlobal('location', { origin: 'https://x', pathname: '/', search: '', hash: '', assign: (u: string) => (sentTo = new URL(u)) });
+  vi.stubGlobal('location', { origin: 'https://x', pathname: '/', search: '', hash: '', replace: (u: string) => (sentTo = new URL(u)) });
   vi.stubGlobal('history', { replaceState: () => undefined });
 });
 

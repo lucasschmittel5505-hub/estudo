@@ -66,7 +66,8 @@ export function startLogin(options: { silent?: boolean } = {}): void {
     // Se o app nem voltar do Google, também conta como recusa por um tempo.
     blockRenewal(3_600_000);
   }
-  location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
+  // replace: o Google toma o lugar desta página no histórico, em vez de deixá-la para trás.
+  location.replace(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
 }
 
 /**

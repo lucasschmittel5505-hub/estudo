@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 
 import type { LibraryEntry } from '../repo/libraryRepository';
 import type { Services } from '../services';
+import { useBackStep } from '../backGesture';
 import { updateSettings, useSettings } from '../settings/settings';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult } from '../sync/saveService';
@@ -17,6 +18,7 @@ import { Menu, type Anchor } from '../ui/Popover';
 import { activity } from './activity';
 import { stepHistory, watchHistory } from './history';
 import { useMenuPassThrough } from './menuPass';
+import { TAP_REST_MS } from './taps';
 import { PageThumbs } from './PageThumbs';
 import { PdfPage, type PageRole, type ToolContext } from './PdfPage';
 import { PerfOverlay } from './PerfOverlay';
@@ -371,6 +373,8 @@ export function ReaderScreen({ entry, services, onBack, onSettings }: Props) {
     void writeView();
     onBack(saveAndUpload());
   };
+  // A mão que escreve perto da borda também desliza: logo depois da caneta, não sai do PDF.
+  useBackStep(() => activity.sinceWriting() > TAP_REST_MS && goBack());
 
   const goToPage = (n: number) => {
     const el = scrollRef.current;

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
+import { useBackStep } from './backGesture';
 import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
 import { LibraryScreen, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
 import { createServices, type Services } from './services';
@@ -60,6 +61,14 @@ export default function App() {
       }),
     [services],
   );
+
+  // Uma tela de entrada antiga, guardada pelo Safari, não vale depois de já ter entrado.
+  useEffect(() => {
+    const fresh = (e: PageTransitionEvent) => e.persisted && !demo && hasLoggedInBefore() !== entered && location.reload();
+    window.addEventListener('pageshow', fresh);
+    return () => window.removeEventListener('pageshow', fresh);
+  }, []);
+  useBackStep(() => setPlace((p) => (p.view === 'folder' && p.trail.length > 1 ? { view: 'folder', trail: p.trail.slice(0, -1) } : { view: 'home' })), !current);
 
   useEffect(() => noteWhere({ place, current }), [place, current]);
   useIdleChores(services, !current && !settingsOpen, entered && !demo);

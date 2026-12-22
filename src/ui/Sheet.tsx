@@ -4,6 +4,8 @@
  */
 import type { ReactNode } from 'react';
 
+import { useBackStep } from '../backGesture';
+
 type Props = {
   title: string;
   onClose: () => void;
@@ -16,6 +18,7 @@ type Props = {
 };
 
 export function Sheet({ title, onClose, left, right, footer, children }: Props) {
+  useBackStep(onClose);
   return (
     <div className="sheet-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
