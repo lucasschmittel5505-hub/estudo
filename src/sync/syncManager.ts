@@ -7,7 +7,7 @@ import type { LocalStore } from '../storage/localStore';
 import type { SyncState, SyncStatus } from './contracts';
 import type { OpenSession, SessionHost } from './documentSession';
 import { errorKind, friendlyMessage } from './errors';
-import type { OfflineManager } from './offlineManager';
+import { SCAN_EVERY_MS, type OfflineManager } from './offlineManager';
 import type { FlushResult, SaveService } from './saveService';
 
 const BACKOFF_START_MS = 5000;
@@ -99,6 +99,8 @@ export class SyncManager implements SyncStatus, SessionHost {
     // O acesso vence com o app aberto: o estado precisa acompanhar.
     setInterval(() => this.update(), 30_000);
     setInterval(() => void this.checkOpenPdf(), WATCH_OPEN_MS);
+    // Novidades nas pastas guardadas, mesmo com o app aberto e parado.
+    setInterval(() => document.visibilityState === 'visible' && this.state.online && this.state.connected && this.kick(0), SCAN_EVERY_MS);
     this.set({ lastSyncAt: await this.d.store.getSetting<number | null>('lastSyncAt', null) });
     await this.count();
     this.kick(0);
@@ -129,7 +131,9 @@ export class SyncManager implements SyncStatus, SessionHost {
   attach(session: OpenSession): () => void {
     this.session = session;
     return () => {
-      if (this.session === session) this.session = null;
+      if (this.session !== session) return;
+      this.session = null;
+      if (this.d.offline.postponed) this.kick(1500);
     };
   }
 

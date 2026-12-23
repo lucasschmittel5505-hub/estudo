@@ -64,3 +64,11 @@ it('os tamanhos das páginas só valem para a versão em que foram medidos', asy
   expect((await store.getFileMeta('x'))?.pageSizes).toBeUndefined();
   store.close();
 });
+
+it('a posição de leitura já conhecida não espera o banco, mesmo ocupado com um PDF grande', async () => {
+  const store = await LocalStore.open(uniqueDbName());
+  await store.setView('x', { page: 4, zoom: 1, offsetInPage: 0, updatedAt: 1 });
+  (store as unknown as { db: { get: () => Promise<never> } }).db.get = () => new Promise(() => undefined);
+  expect((await store.getView('x'))?.page).toBe(4);
+  store.close();
+});

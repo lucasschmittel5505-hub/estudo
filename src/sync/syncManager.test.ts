@@ -187,7 +187,8 @@ describe('guardar para uso sem internet', () => {
     const size = drive.files.get('a')!.bytes.length;
     drive.addPdf('e', 'e.pdf', 'raiz', await makePdf(1));
     drive.addPdf('f', 'f.pdf', 'raiz', await makePdf(1));
-    await wire(size * 3.5);
+    // Os marcados não contam no limite dos outros.
+    await wire(size * 2.5);
     await offline.pinFile({ id: 'a', name: 'a.pdf' });
     await draft('b');
     for (const id of ['a', 'b', 'c', 'e', 'f']) {
@@ -199,10 +200,39 @@ describe('guardar para uso sem internet', () => {
   });
 
   it('marcados que não cabem geram um aviso claro', async () => {
-    await wire(100);
+    vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 100 }) } });
     await offline.pinFile({ id: 'a', name: 'a.pdf' });
     await sync.syncNow();
+    vi.unstubAllGlobals();
     expect(sync.getState().problem).toMatch(/espaço/);
+  });
+
+  it('a pasta marcada diz quanto falta, e só conta como guardada com tudo no aparelho', async () => {
+    const seen: string[] = [];
+    offline.subscribe(() => {
+      const p = offline.getSnapshot().folders.raiz;
+      if (p?.known && seen.at(-1) !== `${p.ready}/${p.total}`) seen.push(`${p.ready}/${p.total}`);
+    });
+    await offline.pinFolder({ id: 'raiz', name: 'Medicina' });
+    expect(offline.getSnapshot().folders.raiz).toMatchObject({ known: false });
+    await sync.syncNow();
+    await vi.waitFor(() => expect(seen).toEqual(['0/3', '1/3', '2/3', '3/3']));
+    expect(offline.getSnapshot().folders.sub).toMatchObject({ ready: 1, total: 1 });
+    // Reabrindo sem internet, continua sabendo.
+    drive.offline = true;
+    await wire();
+    expect(offline.getSnapshot().folders.raiz).toMatchObject({ ready: 3, total: 3, known: true });
+  });
+
+  it('PDF pesado da pasta espera o que está aberto fechar', async () => {
+    drive.files.get('b')!.meta.size = String(200 * 1024 ** 2);
+    const detach = sync.attach({ fileId: () => 'a', ready: Promise.resolve(), isQuiet: () => true, saveLocal: vi.fn(), sync: vi.fn(), refresh: vi.fn(async () => undefined) });
+    await offline.pinFolder({ id: 'raiz', name: 'Medicina' });
+    await sync.syncNow();
+    expect(await cached()).toEqual(['c']);
+    detach();
+    await sync.syncNow();
+    expect(await cached()).toEqual(['a', 'b', 'c']);
   });
 
   it('liberar espaço tira só o que não está marcado nem pendente', async () => {

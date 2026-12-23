@@ -8,7 +8,7 @@ import { useHold } from '../ui/useHold';
 import { DEVICE } from '../ui/useSync';
 import { fillLists, useListsVersion, listOf } from './lists';
 import { countOf, last, soft, type Crumb } from './model';
-import { Mark } from './Pdfs';
+import { FolderMark } from './Keep';
 import type { ShelfContext } from './shelf';
 import { SPRIG } from './sprig';
 
@@ -51,13 +51,16 @@ export function FolderMenu({ shelf, trail, anchor, onClose, more = [] }: FolderM
     { label: 'Renomear', icon: 'pen', onSelect: () => ask({ kind: 'rename', target: { kind: 'folder', ...here }, parentId: trail[trail.length - 2]?.id }) },
     { label: 'Cor e ícone', icon: 'palette', onSelect: () => ask({ kind: 'style', folder: here }) },
     // Com "more", é o menu do cabeçalho, que já tem o botão "Novo" ao lado.
-    ...(more.length ? [] : [{ label: 'Nova pasta aqui dentro', icon: 'folder-plus', onSelect: () => ask({ kind: 'new', parent: trail }) }]),
+    ...(more.length ? [] : [
+          { label: 'Novo caderno aqui dentro', icon: 'notebook', onSelect: () => ask({ kind: 'notebook', parent: trail }) },
+          { label: 'Nova pasta aqui dentro', icon: 'folder-plus', onSelect: () => ask({ kind: 'new', parent: trail }) },
+        ]),
     'divider',
   ];
   if (trail.slice(0, -1).some((c) => kept.pinnedFolders.has(c.id)))
     items.push({ label: 'Guardada com a pasta de cima', icon: 'on-device', disabled: true, onSelect: () => undefined });
-  else if (kept.pinnedFolders.has(here.id)) items.push({ label: `Não manter no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFolder(here.id) });
-  else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFolder(here) });
+  else if (kept.pinnedFolders.has(here.id)) items.push({ label: `Não guardar no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFolder(here.id) });
+  else items.push({ label: `Guardar no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFolder(here) });
   if (trail.length === 1) items.push({ label: 'Tirar do app', icon: 'minus', danger: true, onSelect: () => removeRoot(here.id) });
   return <Menu anchor={anchor} onClose={onClose} label="Opções da pasta" items={[...items, ...more]} />;
 }
@@ -96,7 +99,7 @@ function Folder({ shelf, trail, list, onOpen, onMenu }: FolderProps) {
         <span className="folder-text">
           <span className="folder-name">{soft(name)}</span>
           <span className="folder-count">
-            {shelf.kept.pinnedFolders.has(id) && <Mark state="ready" />}
+            <FolderMark shelf={shelf} id={id} />
             {inside && countOf(inside)}
           </span>
         </span>

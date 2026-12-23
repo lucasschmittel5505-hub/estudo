@@ -11,7 +11,7 @@ import { OutOfScopeError, ScopeGuard } from './scopeGuard';
 
 export class SameNameError extends Error {
   constructor() {
-    super('Já existe uma pasta com esse nome aqui. Escolha outro.');
+    super('Já existe algo com esse nome aqui. Escolha outro.');
     this.name = 'SameNameError';
   }
 }
@@ -97,6 +97,18 @@ export class LibraryRepository {
     return { id: made.id, name: made.name };
   }
 
+  /** Grava um PDF novo no Drive, dentro de uma das pastas escolhidas, e já o deixa no aparelho. */
+  async createPdf(wanted: string, parentId: string, bytes: Uint8Array): Promise<Extract<LibraryEntry, { kind: 'pdf' }>> {
+    await this.assertManageable(parentId);
+    const name = /\.pdf$/i.test(wanted) ? wanted : `${wanted}.pdf`;
+    await this.assertFree(name, parentId, undefined, false);
+    const made = await this.drive.createFile(name, parentId, bytes);
+    this.guard.remember(made.id, made.parents ?? [parentId]);
+    await this.keep({ id: made.id, name, parentId, modifiedTime: made.modifiedTime, bytes, fromCache: false }, undefined);
+    await this.list(parentId).catch(() => undefined);
+    return { kind: 'pdf', id: made.id, name, parentId, modifiedTime: made.modifiedTime, size: bytes.byteLength };
+  }
+
   /** Troca o nome no Drive e em tudo o que o aparelho guarda. PDFs continuam terminando em ".pdf". */
   async rename(entry: { kind: 'folder' | 'pdf'; id: string }, wanted: string): Promise<string> {
     await this.assertManageable(entry.id);
@@ -111,10 +123,10 @@ export class LibraryRepository {
     return name;
   }
 
-  /** O Drive aceita pastas com nomes iguais, mas aqui elas ficariam sem como distinguir. */
-  private async assertFree(name: string, parentId: string, except?: string): Promise<void> {
+  /** O Drive aceita nomes iguais, mas aqui elas ficariam sem como distinguir. */
+  private async assertFree(name: string, parentId: string, except?: string, foldersOnly = true): Promise<void> {
     const same = (s: string) => s.trim().toLocaleLowerCase('pt-BR');
-    const there = await this.drive.listChildren(parentId, { foldersOnly: true });
+    const there = await this.drive.listChildren(parentId, { foldersOnly });
     if (there.some((f) => f.id !== except && same(f.name) === same(name))) throw new SameNameError();
   }
 

@@ -80,8 +80,8 @@ function OfflineSpace({ offline }: { offline: OfflineLibrary }) {
           {formatBytes(bytes)} em PDFs guardados
           <small>
             {state === 'done'
-              ? 'Espaço liberado. O que você marcou para manter continua aqui.'
-              : 'Liberar espaço tira só as cópias que você não marcou para manter. No Drive nada muda.'}
+              ? 'Espaço liberado. O que você escolheu guardar continua aqui.'
+              : 'Liberar espaço tira só as cópias que você não escolheu guardar. No Drive nada muda.'}
           </small>
         </span>
         <button className="button" onClick={() => void free()} disabled={state === 'busy' || bytes === 0}>

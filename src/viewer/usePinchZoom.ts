@@ -183,6 +183,13 @@ export function usePinchZoom(options: Options) {
     const onStart = (e: TouchEvent) => {
       const touches = Array.from(e.touches);
       const mine = fingers(e);
+      // Todos os dedos são novos e ainda havia pinça: o fim dela não chegou (a página sob o
+      // dedo saiu da tela, ou o iPad tomou o gesto). Sem isto, nada mais seria desenhado.
+      if (pinch?.active && e.changedTouches.length === touches.length) {
+        const lost = pinch;
+        pinch = null;
+        settle(lost, lost.k, 0);
+      }
       fingersDown = mine.map((t) => t.identifier);
       hand.keep(fingersDown);
       hand.look(contacts(Array.from(e.changedTouches).filter((t) => !isStylus(t))), activity.sinceWriting(), true);

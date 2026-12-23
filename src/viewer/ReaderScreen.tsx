@@ -14,6 +14,7 @@ import type { OpenTab } from '../tabs';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult } from '../sync/saveService';
 import type { Bounds } from '../annotations/model';
+import { asPaper, PAPER_KEY } from '../notebook/paper';
 import { Icon } from '../ui/Icon';
 import { Menu, type Anchor } from '../ui/Popover';
 import { activity } from './activity';
@@ -26,14 +27,18 @@ import { PerfOverlay } from './PerfOverlay';
 import { alignToScreen } from './pageLayers';
 import { keepCenter, pageAt, pageShown, type Layout, type View } from './place';
 import { GoToPage, ReaderFooter, ReaderTopBar } from './ReaderChrome';
+import { ShareSheet } from './ShareSheet';
 import { OpenOther, TabStrip } from './TabStrip';
 import { useAwake } from './useAwake';
 import { useDocumentSession } from './useDocumentSession';
+import { usePageMarks } from './usePageMarks';
 import { MAX_ZOOM, MIN_ZOOM, usePinchZoom } from './usePinchZoom';
 import './viewer.css';
 
 const MARGIN = 10; // pontos
 const GAP = 10; // pontos
+/** Espaço do botão de nova folha, no fim de um caderno (pixels). */
+const ADD_SPACE = 84;
 /** Quanto rolar para trás (pixels) para valer como mudança de sentido. */
 const TURN = 60;
 /** Tempo do aviso de PDF protegido. */
@@ -42,6 +47,8 @@ const NOTE_MS = 7000;
 const FOOTER_MS = 2000;
 /** Tempo do botão de voltar ao lugar de antes de um salto. */
 const JUMP_MS = 8000;
+/** Espera máxima pela última posição de leitura, com o PDF já pronto. */
+const VIEW_WAIT_MS = 4000;
 
 /** Páginas montadas (from..to), quais estão à vista (first..last) e para onde a leitura anda. */
 type Range = { from: number; to: number; first: number; last: number; forward: boolean };
@@ -103,6 +110,12 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   const [immersive, setImmersive] = useState(false);
   const [noteDone, setNoteDone] = useState(false);
   const [gotoOpen, setGotoOpen] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  /** É um caderno: dá para acrescentar folhas no fim. */
+  const [notebook, setNotebook] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addFailed, setAddFailed] = useState(false);
+  const { marked, toggle: toggleMark } = usePageMarks(store, entry.id);
   /** Lugar de antes de um salto, enquanto o botão de voltar aparece. */
   const [jump, setJump] = useState<ViewState | null>(null);
   /** PDF cuja última posição já foi lida: antes disso, nada aparece (evita pular da página 1). */
@@ -123,9 +136,11 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   /** Onde o último salto parou. */
   const landed = useRef<{ top: number; zoom: number } | null>(null);
   const travel = useRef({ forward: true, turn: 0 });
+  /** Folha recém-criada, para a tela ir até ela. */
+  const landOn = useRef<number | null>(null);
   const writeViewRef = useRef<() => Promise<void>>(async () => undefined);
 
-  const { loaded, loadError, status, hiddenVersion, readOnly, saveAndUpload, catchUp } = useDocumentSession(entry.id, services, () => writeViewRef.current());
+  const { loaded, loadError, status, hiddenVersion, readOnly, saveAndUpload, catchUp, addSheet, copy } = useDocumentSession(entry.id, services, () => writeViewRef.current());
 
   // Tamanho disponível.
   useLayoutEffect(() => {
@@ -154,6 +169,17 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
 
   const doc = loaded?.doc;
   const sizes = loaded?.sizes;
+  useEffect(() => {
+    let alive = true;
+    void doc?.getMetadata().then(
+      ({ info }) => alive && setNotebook(asPaper((info as { Custom?: Map<string, unknown> }).Custom?.get(PAPER_KEY)) !== null),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [doc]);
+  const canAdd = notebook && !readOnly;
   const layout: Layout | null = useMemo(() => {
     if (!sizes?.length || containerW === 0 || positioned !== doc) return null;
     const maxW = Math.max(...sizes.map((s) => s.width));
@@ -164,8 +190,8 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
       tops.push(y);
       y += s.height + GAP;
     }
-    return { scale, tops, maxW, contentW: (maxW + 2 * MARGIN) * scale, contentH: (y - GAP + MARGIN) * scale };
-  }, [sizes, doc, positioned, containerW, zoom]);
+    return { scale, tops, maxW, contentW: (maxW + 2 * MARGIN) * scale, contentH: (y - GAP + MARGIN) * scale + (canAdd ? ADD_SPACE : 0) };
+  }, [sizes, doc, positioned, containerW, zoom, canAdd]);
 
   /*
    * O conteúdo começa logo abaixo da barra (respiro de barH), então scrollTop é também a
@@ -206,8 +232,12 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   useEffect(() => {
     if (!doc) return;
     let alive = true;
-    const show = (view?: ViewState) => {
+    const show = (saved?: ViewState) => {
       if (!alive) return;
+      alive = false;
+      const to = landOn.current;
+      landOn.current = null;
+      const view = saved && to !== null ? { ...saved, page: to, offsetInPage: -0.01 } : saved;
       if (view) {
         furthest.current = Math.max(furthest.current, view.furthestPage ?? view.page);
         restoreTo.current = view;
@@ -215,9 +245,12 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
       }
       setPositioned(doc);
     };
+    // O banco pode estar ocupado (gravando um PDF grande): não segura a leitura para sempre.
+    const late = window.setTimeout(show, VIEW_WAIT_MS);
     store.getView(entry.id).then(show, () => show());
     return () => {
       alive = false;
+      window.clearTimeout(late);
     };
   }, [doc, entry.id, store]);
 
@@ -445,6 +478,23 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
 
   const pageCount = loaded?.sizes.length ?? 0;
 
+  const addPage = async () => {
+    if (adding) return;
+    setAdding(true);
+    setAddFailed(false);
+    landOn.current = pageCount;
+    try {
+      await addSheet();
+    } catch (err) {
+      console.error('Falha ao acrescentar a folha', err);
+      landOn.current = null;
+      setAddFailed(true);
+    }
+    setAdding(false);
+  };
+  const isMarked = marked.includes(currentPage);
+  const markPage = () => toggleMark(currentPage);
+
   return (
     <div className={['reader', narrow && 'narrow', immersive && 'immersive'].filter(Boolean).join(' ')}>
       <ReaderTopBar
@@ -457,6 +507,9 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
         onBack={goBack}
         onHome={goHome}
         onMenu={setMenu}
+        marked={isMarked}
+        onMark={markPage}
+        onShare={() => setSharing(true)}
       >
         <TabStrip tabs={tabs} narrow={narrow} currentId={entry.id} onSwitch={switchTo} onCloseTab={closeTab} />
         {here && <OpenOther services={services} current={here} tabs={tabs} onSwitch={switchTo} onLibrary={goBack} />}
@@ -465,7 +518,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
       {gotoOpen && <GoToPage count={pageCount} current={currentPage} onGo={goToPage} onCancel={() => setGotoOpen(false)} />}
 
       <div className="editor-body">
-        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} ink={loaded.ink} hiddenVersion={hiddenVersion} current={currentPage} onGo={goToPage} />}
+        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} ink={loaded.ink} hiddenVersion={hiddenVersion} current={currentPage} marked={marked} onGo={goToPage} />}
 
         <div className="desk">
           {loadError ? (
@@ -473,7 +526,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
               <p>Não foi possível abrir este PDF.</p>
               <p className="muted">{loadError}</p>
             </div>
-          ) : !loaded ? (
+          ) : !layout ? (
             <div className="center-message opening">
               <div className="spinner" />
               <p className="muted">Abrindo…</p>
@@ -514,6 +567,12 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
                     />
                   );
                 })}
+                {canAdd && (
+                  <button className="add-page" onClick={() => void addPage()} disabled={adding} style={{ left: layout.contentW / 2 }}>
+                    <Icon name="plus" size={20} />
+                    {adding ? 'Acrescentando…' : addFailed ? 'Não deu. Tentar de novo' : 'Nova página'}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -525,7 +584,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
             </p>
           )}
 
-          {jump && (
+          {jump && jump.page !== currentPage && (
             <button className="jump-back" onClick={jumpBack}>
               <Icon name="chevron-left" size={18} />
               Voltar à {jump.page + 1}
@@ -551,6 +610,12 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
           onClose={() => setMenu(null)}
           items={[
             { label: 'Ir para a página…', icon: 'page', onSelect: () => setGotoOpen(true), disabled: !pageCount },
+            ...(narrow
+              ? [
+                  { label: 'Marcar esta página', icon: 'bookmark', checked: isMarked, onSelect: markPage, disabled: !pageCount },
+                  { label: 'Compartilhar', icon: 'share', onSelect: () => setSharing(true), disabled: !pageCount },
+                ]
+              : []),
             { label: 'Painel de páginas', icon: 'panel', checked: thumbsOpen, onSelect: () => setThumbsOpen((v) => !v) },
             { label: 'Desenhar com o dedo', icon: 'hand', checked: fingerDraw, onSelect: () => updateSettings({ fingerDraws: !fingerDraw }) },
             'divider',
@@ -560,6 +625,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
           ]}
         />
       )}
+      {sharing && <ShareSheet name={entry.name} page={currentPage} pageCount={pageCount} copy={copy} onClose={() => setSharing(false)} />}
     </div>
   );
 }

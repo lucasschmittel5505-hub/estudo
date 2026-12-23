@@ -25,7 +25,7 @@ export type Services = {
 
 /** A leitura e a gravação no PDF rodam em segundo plano (Web Worker), sem travar a tela. */
 const engine: PdfEngine = {
-  apply: async (pdf, upserts, deletes) => (await import('./workers/pdfWorkerClient')).applyInWorker(pdf, upserts, deletes),
+  apply: async (pdf, upserts, deletes, sheets) => (await import('./workers/pdfWorkerClient')).applyInWorker(pdf, upserts, deletes, sheets),
   extract: async (pdf) => (await import('./workers/pdfWorkerClient')).extractInWorker(pdf),
 };
 

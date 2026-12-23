@@ -23,9 +23,13 @@ type TopProps = {
   onBack: () => void;
   onHome: () => void;
   onMenu: (a: Anchor) => void;
+  /** A página à vista está marcada. */
+  marked: boolean;
+  onMark: () => void;
+  onShare: () => void;
 };
 
-export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly, sync, onBack, onHome, onMenu }: TopProps) {
+export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly, sync, onBack, onHome, onMenu, marked, onMark, onShare }: TopProps) {
   return (
     <>
       <header className="editor-bar">
@@ -38,6 +42,16 @@ export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly
           </button>
         )}
         {children}
+        {!narrow && (
+          <>
+            <button className={marked ? 'icon-button page-mark on' : 'icon-button page-mark'} onClick={onMark} disabled={!ink} aria-label="Marcar esta página" aria-pressed={marked}>
+              <Icon name="bookmark" size={21} fill={marked} />
+            </button>
+            <button className="icon-button" onClick={onShare} disabled={!ink} aria-label="Compartilhar">
+              <Icon name="share" size={21} />
+            </button>
+          </>
+        )}
         <button className="icon-button" onClick={(e) => onMenu(anchorOf(e.currentTarget))} aria-label="Mais opções">
           <Icon name="dots" size={22} />
         </button>

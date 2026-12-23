@@ -99,6 +99,57 @@ body:has(.reader) .popover {
   pointer-events: auto;
 }
 
+/* Fim de um caderno. Some durante a pinça, que move as páginas uma a uma. */
+.add-page {
+  position: absolute;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 20px 0 16px;
+  border: 1px solid var(--fill-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.pinching .add-page {
+  visibility: hidden;
+}
+
+.page-mark.on {
+  color: var(--accent);
+}
+
+.share-option {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 68px;
+  margin-bottom: 8px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--fill);
+  text-align: left;
+}
+
+.share-option > span {
+  display: grid;
+  gap: 2px;
+}
+
+.share-ready {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 8px 0 16px;
+}
+
 /* Depois de um salto: volta ao lugar de antes. No canto livre, abaixo da barra solta. */
 .jump-back {
   position: absolute;
@@ -169,4 +220,42 @@ body:has(.reader) .popover {
   text-align: center;
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+/* Folha ainda sem imagem: depois de um instante, um sinal de que está vindo. */
+.page:not([data-drawn])::before {
+  content: '';
+  position: absolute;
+  top: min(50%, 40vh);
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px;
+  border-radius: 50%;
+  border: 2.5px solid rgb(0 0 0 / 0.12);
+  border-top-color: rgb(0 0 0 / 0.5);
+  opacity: 0;
+  animation:
+    spin 0.8s linear infinite,
+    appear 0.15s 0.6s forwards;
+}
+
+.page:has(> .page-retry)::before {
+  display: none;
+}
+
+.page > .page-retry {
+  position: absolute;
+  z-index: 6;
+  top: min(50%, 40vh);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 88%;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid rgb(0 0 0 / 0.2);
+  border-radius: 8px;
+  background: #fff;
+  color: #22301f;
+  font: inherit;
 }

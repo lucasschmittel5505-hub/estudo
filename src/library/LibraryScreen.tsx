@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
+import type { Paper } from '../notebook/paper';
 import type { Services } from '../services';
 import { updateSettings, useSettings } from '../settings/settings';
 import type { FileRef, PendingSave, RootFolder, ViewState } from '../storage/localStore';
@@ -13,8 +14,9 @@ import { SyncButton } from '../ui/SyncButton';
 import { canOpen, DEVICE, useOffline, useSyncState } from '../ui/useSync';
 import { NameSheet, StyleSheet } from './Dialogs';
 import { FolderPicker } from './FolderPicker';
+import { NotebookSheet } from './NotebookSheet';
 import { loadCached, refreshList } from './lists';
-import { last, toRef, type OpenContext, type PdfEntry, type Place } from './model';
+import { last, toRef, type Crumb, type OpenContext, type PdfEntry, type Place } from './model';
 import { Collection, FolderView, Home } from './Places';
 import type { Dialog, ShelfContext } from './shelf';
 import { Sidebar } from './Sidebar';
@@ -130,6 +132,15 @@ export function LibraryScreen(props: Props) {
     setDialog(null);
   };
 
+  const createNotebook = async (parent: Crumb[], name: string, color: string, paper: Paper) => {
+    const { notebookInWorker } = await import('../workers/pdfWorkerClient');
+    const entry = await repo.createPdf(name, last(parent).id, await notebookInWorker(color, paper));
+    // Abre já na primeira folha, e não na capa.
+    await store.setView(entry.id, { page: 1, zoom: 1, offsetInPage: -0.01, updatedAt: Date.now(), pageCount: 2 }).catch(() => undefined);
+    await loadCached(repo, last(parent).id);
+    onOpen(entry, { rootId: parent[0].id, path: parent.map((c) => c.name) });
+  };
+
   const rename = async ({ target, parentId }: Extract<Dialog, { kind: 'rename' }>, wanted: string) => {
     const name = await repo.rename(target, wanted);
     onRenamed(target.id, name);
@@ -161,11 +172,12 @@ export function LibraryScreen(props: Props) {
     },
     toggleFavorite: (item) => void store.toggleFavorite(toRef(item)).then(reload),
     removeRoot: (id) => void removeRoot(id),
+    syncNow: () => withDrive('Para sincronizar', () => void sync.syncNow()),
     openSidebar: sidebar.open ? undefined : () => sidebar.set(true),
     addFromDrive: () => withDrive('Para adicionar uma pasta do Drive', () => setPicking(true)),
     ask: (d) => {
       if (d.kind === 'style') setDialog(d);
-      else withDrive(d.kind === 'new' ? 'Para criar uma pasta' : 'Para mudar o nome', () => setDialog(d));
+      else withDrive(d.kind === 'new' ? 'Para criar uma pasta' : d.kind === 'notebook' ? 'Para criar um caderno' : 'Para mudar o nome', () => setDialog(d));
     },
   };
 
@@ -236,6 +248,13 @@ export function LibraryScreen(props: Props) {
           action="Criar"
           note={`Ela é criada no Google Drive, dentro de “${last(dialog.parent).name}”.`}
           onSave={(name) => createFolder(last(dialog.parent).id, name)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'notebook' && (
+        <NotebookSheet
+          folder={last(dialog.parent).name}
+          onCreate={(name, color, paper) => createNotebook(dialog.parent, name, color, paper)}
           onClose={() => setDialog(null)}
         />
       )}

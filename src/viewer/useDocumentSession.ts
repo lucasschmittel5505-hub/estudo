@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { Services } from '../services';
 import { DocumentSession, type Loaded, type SessionState, type Viewer } from '../sync/documentSession';
 import type { FlushResult } from '../sync/saveService';
-import { extractInWorker } from '../workers/pdfWorkerClient';
+import { applyInWorker, extractInWorker } from '../workers/pdfWorkerClient';
 import { saveCover } from './cover';
 import { completePageSizes, loadPdf, readPageSizes, type PDFDocumentProxy } from './pdfjs';
 
@@ -17,6 +17,7 @@ const viewer: Viewer<PDFDocumentProxy> = {
   pageSizes: readPageSizes,
   completeSizes: completePageSizes,
   extract: extractInWorker,
+  apply: async (bytes, { upserts, deletes }, sheets) => (await applyInWorker(bytes.slice(), upserts, deletes, sheets)).bytes,
   hide: (doc, refs) => {
     for (const ref of refs) doc.annotationStorage.setValue(ref, { noView: true });
   },
@@ -68,5 +69,13 @@ export function useDocumentSession(fileId: string, services: Services, beforeSwa
   /** Envia o que falta e busca a versão mais nova do Drive. */
   const catchUp = useCallback(async () => session?.sync(), [session]);
 
-  return { ...state, saveAndUpload, catchUp };
+  /** Acrescenta uma folha igual no fim do caderno. */
+  const addSheet = useCallback(async () => session?.addSheet(crypto.randomUUID()), [session]);
+  /** O PDF com tudo o que está na tela, para compartilhar. */
+  const copy = useCallback(async () => {
+    if (!session) throw new Error('O PDF ainda está abrindo.');
+    return session.copy();
+  }, [session]);
+
+  return { ...state, saveAndUpload, catchUp, addSheet, copy };
 }

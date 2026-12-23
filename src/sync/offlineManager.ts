@@ -1,20 +1,24 @@
 /**
  * PDFs guardados no aparelho. Todo PDF aberto fica guardado; os marcados (e os das
  * pastas marcadas, com as subpastas) são baixados antes, um por vez, e atualizados.
- * Quando o espaço acaba, saem os menos usados que não estão marcados nem têm envio pendente.
+ * Os marcados podem usar o espaço que o aparelho der; os outros têm um limite, e nele
+ * saem os menos usados que não têm envio pendente.
  */
 import { OFFLINE_LIMIT_BYTES } from '../config';
 import type { LibraryRepository } from '../repo/libraryRepository';
 import type { FileMeta, LocalStore } from '../storage/localStore';
-import type { OfflineFileState, OfflineLibrary, OfflineSnapshot } from './contracts';
+import type { FolderProgress, OfflineFileState, OfflineLibrary, OfflineSnapshot } from './contracts';
 import { errorKind } from './errors';
 
 type Item = { id: string; name: string };
 type Pins = { files: Item[]; folders: Item[] };
 type Wanted = { id: string; name: string; parentId: string; modifiedTime: string; size: number };
+type Listed = { kind: 'folder' | 'pdf'; id: string; modifiedTime?: string };
 
 /** De quanto em quanto tempo procura novidades nas pastas marcadas. */
-const SCAN_EVERY_MS = 5 * 60_000;
+export const SCAN_EVERY_MS = 5 * 60_000;
+/** Baixar algo deste tamanho com um PDF aberto pode faltar memória no iPad: espera ele fechar. */
+const HEAVY_BYTES = 60 * 1024 ** 2;
 
 export class NoSpaceError extends Error {
   constructor() {
@@ -27,8 +31,11 @@ export class OfflineManager implements OfflineLibrary {
   private listeners = new Set<() => void>();
   private pins: Pins = { files: [], folders: [] };
   private queue = new Map<string, OfflineFileState>();
-  private snapshot: OfflineSnapshot = { files: {}, pinnedFiles: new Set(), pinnedFolders: new Set(), bytes: 0 };
+  private snapshot: OfflineSnapshot = { files: {}, folders: {}, pinnedFiles: new Set(), pinnedFolders: new Set(), bytes: 0 };
+  /** Sobrou PDF pesado para baixar quando o que está aberto fechar. */
+  postponed = false;
   private lastScanAt = 0;
+  private turn = 0;
   private refreshing: Promise<void> | null = null;
   /** Ligados pelo sincronizador: pedir trabalho, qual PDF está aberto e esperar a vez. */
   wake: () => void = () => undefined;
@@ -62,6 +69,7 @@ export class OfflineManager implements OfflineLibrary {
   getSnapshot = () => this.snapshot;
 
   private async publish() {
+    const turn = ++this.turn;
     const metas = await this.store.listFileMeta();
     const files: Record<string, OfflineFileState> = {};
     for (const f of this.pins.files) files[f.id] = 'queued';
@@ -71,13 +79,49 @@ export class OfflineManager implements OfflineLibrary {
       files[m.fileId] = 'ready'; // também enquanto uma versão nova é baixada
       bytes += m.size;
     }
+    const folders = await this.progress(new Map(metas.map((m) => [m.fileId, m])));
+    // Outra leitura, mais nova, já está a caminho.
+    if (turn !== this.turn) return;
     this.snapshot = {
       files,
+      folders,
       bytes,
       pinnedFiles: new Set(this.pins.files.map((f) => f.id)),
       pinnedFolders: new Set(this.pins.folders.map((f) => f.id)),
     };
     this.listeners.forEach((fn) => fn());
+  }
+
+  /** Quanto de cada pasta marcada, e das que estão dentro dela, já está no aparelho. */
+  private async progress(metas: Map<string, FileMeta>): Promise<Record<string, FolderProgress>> {
+    const out: Record<string, FolderProgress> = {};
+    const measure = async (id: string, above: ReadonlySet<string>): Promise<FolderProgress> => {
+      if (out[id]) return out[id];
+      const sum: FolderProgress = { total: 0, ready: 0, bytes: 0, known: true };
+      const list = await this.store.getList<Listed>(id).catch(() => undefined);
+      if (!list) sum.known = false;
+      const inside = new Set([...above, id]);
+      for (const e of list ?? []) {
+        if (e.kind === 'folder') {
+          if (inside.has(e.id)) continue;
+          const sub = await measure(e.id, inside);
+          sum.total += sub.total;
+          sum.ready += sub.ready;
+          sum.bytes += sub.bytes;
+          sum.known &&= sub.known;
+        } else {
+          const meta = metas.get(e.id);
+          sum.total++;
+          if (meta) {
+            sum.ready++;
+            sum.bytes += meta.size;
+          }
+        }
+      }
+      return (out[id] = sum);
+    };
+    for (const f of this.pins.folders) await measure(f.id, new Set());
+    return out;
   }
 
   // ----- Marcar e desmarcar -----
@@ -104,6 +148,8 @@ export class OfflineManager implements OfflineLibrary {
   private async setPins(pins: Pins) {
     this.pins = pins;
     this.lastScanAt = 0;
+    // Pede ao Safari para não descartar o que está guardado quando faltar espaço.
+    void globalThis.navigator?.storage?.persist?.().catch(() => undefined);
     await this.store.setSetting('offlinePins', pins);
     await this.publish();
     this.wake();
@@ -127,7 +173,9 @@ export class OfflineManager implements OfflineLibrary {
     const pinsAtStart = this.pins;
     const wanted = await this.collect();
     const metas = new Map((await this.store.listFileMeta()).map((m) => [m.fileId, m]));
-    const missing = [...wanted.values()].filter((w) => metas.get(w.id)?.modifiedTime !== w.modifiedTime);
+    // Os menores primeiro: logo há o que ler.
+    const missing = [...wanted.values()].filter((w) => metas.get(w.id)?.modifiedTime !== w.modifiedTime).sort((a, b) => a.size - b.size);
+    this.postponed = false;
     this.queue = new Map(missing.map((w) => [w.id, 'queued']));
     await this.publish();
 
@@ -137,6 +185,11 @@ export class OfflineManager implements OfflineLibrary {
       if (this.pins !== pinsAtStart) break; // marcou ou desmarcou algo: recomeça com a lista nova
       // O PDF aberto cuida da própria versão; com envio pendente, a base precisa continuar guardada.
       if (w.id === this.openFileId() || (await this.store.getPending(w.id))) continue;
+      if (w.size > HEAVY_BYTES && this.openFileId()) {
+        this.postponed = true;
+        complete = false;
+        continue;
+      }
       this.queue.set(w.id, 'downloading');
       await this.publish();
       try {
@@ -154,7 +207,7 @@ export class OfflineManager implements OfflineLibrary {
   private async download(w: Wanted): Promise<boolean> {
     await this.trim(w.size);
     const used = (await this.store.listFileMeta()).reduce((sum, m) => sum + (m.fileId === w.id ? 0 : m.size), 0);
-    if (used + w.size > (await this.budget())) throw new NoSpaceError();
+    if (used + w.size > (await this.room())) throw new NoSpaceError();
     const meta = { id: w.id, name: w.name, mimeType: 'application/pdf', parents: [w.parentId], modifiedTime: w.modifiedTime };
     const before = (await this.store.getFileMeta(w.id))?.modifiedTime;
     const pdf = await this.repo.download(meta);
@@ -195,28 +248,36 @@ export class OfflineManager implements OfflineLibrary {
 
   // ----- Espaço -----
 
-  private async budget(): Promise<number> {
+  /** O que o aparelho dá ao app, com folga. */
+  private async room(): Promise<number> {
     const quota = (await globalThis.navigator?.storage?.estimate?.().catch(() => undefined))?.quota;
-    return Math.min(this.limit, quota ? quota * 0.6 : Infinity);
+    return quota ? quota * 0.6 : Infinity;
   }
 
-  /** Cópias que podem sair do aparelho, da menos usada à mais usada. */
-  private async removable(): Promise<FileMeta[]> {
+  /** Cópias que podem sair do aparelho, da menos usada à mais usada, e quanto ocupam as marcadas. */
+  private async sortOut(): Promise<{ removable: FileMeta[]; total: number; pinned: number }> {
     const [metas, pending, parents] = await Promise.all([this.store.listFileMeta(), this.store.pendingIds(), this.store.getAllParents()]);
-    const keep = new Set([...pending, ...this.pins.files.map((f) => f.id), this.openFileId()]);
+    const files = new Set(this.pins.files.map((f) => f.id));
+    const busy = new Set([...pending, this.openFileId()]);
     const folders = new Set(this.pins.folders.map((f) => f.id));
     const inPinnedFolder = (id: string, depth = 0): boolean =>
       depth < 40 && (parents.get(id) ?? []).some((p) => folders.has(p) || inPinnedFolder(p, depth + 1));
-    return metas.filter((m) => !keep.has(m.fileId) && !inPinnedFolder(m.fileId)).sort((a, b) => a.lastOpened - b.lastOpened);
+    const isPinned = (m: FileMeta) => files.has(m.fileId) || inPinnedFolder(m.fileId);
+    const sum = (list: FileMeta[]) => list.reduce((n, m) => n + m.size, 0);
+    return {
+      removable: metas.filter((m) => !busy.has(m.fileId) && !isPinned(m)).sort((a, b) => a.lastOpened - b.lastOpened),
+      total: sum(metas),
+      pinned: sum(metas.filter(isPinned)),
+    };
   }
 
   /** Descarta os menos usados até caber no limite (deixando livre também "extra"). */
   private async trim(extra = 0): Promise<void> {
-    const total = (await this.store.listFileMeta()).reduce((sum, m) => sum + m.size, 0);
-    let excess = total + extra - (await this.budget());
+    const { removable, total, pinned } = await this.sortOut();
+    let excess = Math.max(total - pinned - this.limit, total + extra - (await this.room()));
     if (excess <= 0) return;
     const out: string[] = [];
-    for (const m of await this.removable()) {
+    for (const m of removable) {
       if (excess <= 0) break;
       out.push(m.fileId);
       excess -= m.size;
@@ -228,7 +289,7 @@ export class OfflineManager implements OfflineLibrary {
   private async makeRoom(): Promise<boolean> {
     let freed = 0;
     const out: string[] = [];
-    for (const m of await this.removable()) {
+    for (const m of (await this.sortOut()).removable) {
       if (freed >= 100 * 1024 ** 2) break;
       out.push(m.fileId);
       freed += m.size;
@@ -238,6 +299,6 @@ export class OfflineManager implements OfflineLibrary {
   }
 
   async clearUnpinned(): Promise<void> {
-    await this.store.deleteCached((await this.removable()).map((m) => m.fileId));
+    await this.store.deleteCached((await this.sortOut()).removable.map((m) => m.fileId));
   }
 }

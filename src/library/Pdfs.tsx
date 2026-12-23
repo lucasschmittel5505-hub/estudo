@@ -33,7 +33,7 @@ export function Mark({ state }: { state: OfflineFileState }) {
 }
 
 function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?: boolean }) {
-  const { entry, ctx } = item;
+  const { entry } = item;
   const { kept, offline } = shelf;
   const [menu, setMenu] = useState<Anchor | null>(null);
   const name = bare(entry.name);
@@ -52,10 +52,10 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
 
   const items: (MenuItem | 'divider')[] = [{ label: fav ? 'Tirar dos favoritos' : 'Favoritar', icon: 'star', onSelect: () => shelf.toggleFavorite(item) }];
   items.push({ label: 'Renomear', icon: 'pen', onSelect: () => shelf.ask({ kind: 'rename', target: { kind: 'pdf', id: entry.id, name }, parentId: entry.parentId }) });
-  const byFolder = kept.pinnedFolders.has(entry.parentId) || (!!ctx.rootId && kept.pinnedFolders.has(ctx.rootId));
-  if (kept.pinnedFiles.has(entry.id)) items.push({ label: `Não manter no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFile(entry.id) });
+  const byFolder = !!kept.folders[entry.parentId];
+  if (kept.pinnedFiles.has(entry.id)) items.push({ label: `Não guardar no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFile(entry.id) });
   else if (byFolder) items.push({ label: 'Guardado com a pasta', icon: 'on-device', disabled: true, onSelect: () => undefined });
-  else items.push({ label: `Manter no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFile({ id: entry.id, name: entry.name }) });
+  else items.push({ label: `Guardar no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFile({ id: entry.id, name: entry.name }) });
 
   return (
     <div className={`${list ? 'pdf-row' : 'pdf-card'}${shelf.canOpen(entry.id) ? '' : ' away'}`}>

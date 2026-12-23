@@ -42,6 +42,8 @@ import { drawTip, hideTip, predicted, resetTip } from './penTip';
 import { enqueue, kickQueue, PRIORITY } from './renderQueue';
 import { buildPageText, HighlightTracker, type PageText } from './textChars';
 
+/** Falhas seguidas ao desenhar a página antes de avisar. */
+const MAX_TRIES = 3;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 /** Sem movimento novo por este tempo, a previsão da caneta não vale mais. */
 const STALE_MS = 24;
@@ -188,6 +190,19 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const rectRef = useRef<DOMRect | null>(null);
   /** A página tem fundo próprio (não transparente): o grifo usa "multiplicar". */
   const [opaque, setOpaque] = useState(false);
+  /** Tentativas de desenhar que falharam (falta de memória, por exemplo). */
+  const [tries, setTries] = useState(0);
+  const retryTimer = useRef(0);
+  const [round, setRound] = useState(0);
+  const failed = tries >= MAX_TRIES;
+  const retry = () => {
+    setTries(0);
+    setRound((n) => n + 1);
+  };
+  const drawFailed = () => {
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = window.setTimeout(() => setTries((n) => (image.current && n >= MAX_TRIES - 1 ? n : n + 1)), 500);
+  };
   const roleRef = useRef(role);
   useEffect(() => {
     roleRef.current = role;
@@ -203,13 +218,14 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         got = p;
         if (alive) setPage(p);
       })
-      .catch(() => undefined);
+      .catch(() => alive && setTries(MAX_TRIES));
     return () => {
       alive = false;
+      window.clearTimeout(retryTimer.current);
       // Solta as imagens e os comandos de desenho que o pdf.js guarda desta página.
       window.setTimeout(() => got?.cleanup(), 0);
     };
-  }, [doc, index]);
+  }, [doc, index, round]);
 
   const vp = useMemo(() => page?.getViewport({ scale }) ?? null, [page, scale]);
   const toCss = useMemo(() => {
@@ -245,6 +261,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     const old = image.current?.canvas;
     // Troca só com a nova pronta: nunca aparece a página em branco no meio.
     holder.insertBefore(canvas, holder.firstChild);
+    holder.dataset.drawn = '';
     image.current = { canvas, density, version: hiddenVersion, mini };
     if (old) {
       old.remove();
@@ -262,13 +279,14 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   };
 
   useEffect(() => {
-    if (!page) return;
+    if (!page || failed) return;
     if (!image.current) {
       const mini = copyMini(doc, `${index}:${hiddenVersion}`);
       if (mini) setImage(mini, mini.width / size.width, true);
     }
     const now = image.current;
-    const want = capScale(size, scale * screenDensity());
+    // Cada nova tentativa pede menos memória.
+    const want = capScale(size, scale * screenDensity()) * 0.6 ** tries;
     const fresh = now && !now.mini && now.version === hiddenVersion;
     // Com muito zoom, a janela nítida cuida da leitura: a base não precisa ser refeita.
     const enough = needsWindow(size, scale) ? want * 0.5 : want * 0.95;
@@ -303,7 +321,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
           },
           async (signal) => {
             const c = await renderPage(page, want, signal);
-            if (!c) return;
+            if (!c) return signal.aborted ? undefined : drawFailed();
             setImage(c, want);
             setOpaque(hasOwnBackground(page, c));
           },
@@ -324,7 +342,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       for (const c of cancels) c();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, scale, size, hiddenVersion]);
+  }, [page, scale, size, hiddenVersion, tries]);
 
   // Janela nítida: com muito zoom, a parte à vista na resolução cheia da tela.
   useEffect(() => {
@@ -1115,6 +1133,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         onPointerUp={(e) => onPointerEnd(e, false)}
         onPointerCancel={(e) => onPointerEnd(e, true)}
       />
+      {failed && (
+        <button className="page-retry" onClick={retry}>
+          Esta página não apareceu. Tentar de novo
+        </button>
+      )}
     </div>
   );
 }

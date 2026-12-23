@@ -558,6 +558,43 @@ input[type='range'] {
   color: var(--muted);
 }
 
+/* Guardar a pasta no aparelho: uma linha quieta sob o título. */
+.keep-line {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: -10px;
+  color: var(--muted);
+  font-size: 15px;
+  text-align: left;
+}
+
+.keep-line.going {
+  color: var(--link);
+}
+
+.keep-line [role='status'] {
+  font-variant-numeric: tabular-nums;
+}
+
+.keep-bar {
+  flex: none;
+  width: 72px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill-strong);
+  overflow: hidden;
+}
+
+.keep-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--link);
+  transform-origin: left;
+}
+
 .path {
   display: flex;
   align-items: center;
@@ -981,6 +1018,75 @@ input[type='range'] {
 .style-icon[aria-pressed='true'] {
   background: var(--accent);
   color: var(--on-accent);
+}
+
+.notebook-top {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.notebook-cover {
+  flex: none;
+  width: 104px;
+  border-radius: 3px 7px 7px 3px;
+}
+
+.notebook-spine {
+  fill: rgb(0 0 0 / 25%);
+}
+
+.notebook-fields {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+}
+
+.notebook-colors {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 44px);
+  max-width: 220px;
+  margin-left: -9px;
+}
+
+.papers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+
+.paper {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px 4px 9px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.paper[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.paper-sample {
+  width: 100%;
+  max-width: 96px;
+  border-radius: 3px;
+  background: #fff;
+  outline: 1px solid var(--line);
+  fill: none;
+  stroke: #b3c0cc;
+  stroke-width: 0.9;
+}
+
+.paper-dots {
+  stroke: #94a3b1;
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 
 .style-note {
@@ -1570,8 +1676,9 @@ input[type='range'] {
   white-space: nowrap;
 }
 
-/* O menu fica na ponta; o "+" anda junto das abas. */
-.editor-bar > :last-child {
+/* O que vale para o PDF todo fica na ponta; o "+" anda junto das abas. */
+.editor-bar > .page-mark,
+.reader.narrow .editor-bar > :last-child {
   margin-left: auto;
 }
 
@@ -1622,7 +1729,7 @@ input[type='range'] {
   display: grid;
   place-items: center;
   flex: none;
-  width: 40px;
+  width: 44px;
   height: 44px;
   color: var(--muted);
 }
@@ -1983,6 +2090,30 @@ input[type='range'] {
   font-size: 13px;
 }
 
+.thumbs-filter {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 0 8px 8px;
+}
+
+.thumbs-filter button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.thumbs-filter button[aria-pressed='true'] {
+  background: var(--fill);
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .thumbs-list {
   display: flex;
   flex: 1;
@@ -1994,7 +2125,17 @@ input[type='range'] {
 }
 
 .thumb-item {
+  position: relative;
   text-align: center;
+}
+
+/* Fita da página marcada, saindo do alto da folha. */
+.thumb-mark {
+  position: absolute;
+  top: -5px;
+  right: 4px;
+  z-index: 1;
+  color: #a94846;
 }
 
 .thumb-canvas {

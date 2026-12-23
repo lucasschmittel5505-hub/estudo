@@ -24,6 +24,7 @@ import {
 } from 'pdf-lib';
 
 import { APP_ANNOTATION_PREFIX } from '../config';
+import { addSheets } from '../notebook/notebook';
 import { annotationBounds, hexToRgb, type Annotation, type Bounds, type Pt } from './model';
 import { HIGHLIGHT_ALPHA, renderOps, TOOL_STYLE, type PathOp, type PenOp, type TextOp } from './render';
 
@@ -229,10 +230,12 @@ function signature(dict: PDFDict): string {
  * com anotações feitas em outros programas no meio tempo):
  * - deletes: anotações do app ou de outros programas que foram apagadas no app;
  * - upserts: anotações do app criadas ou alteradas (substituem a versão anterior).
+ * - sheets: folhas novas de um caderno, no fim (ids; as que já existem não se repetem).
  * Tudo o mais no arquivo fica como está. Aplicar duas vezes dá o mesmo resultado.
  */
-export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]): Promise<ApplyResult> {
+export async function applyChanges(pdfBytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[], sheets: string[] = []): Promise<ApplyResult> {
   const doc = await loadDoc(pdfBytes);
+  addSheets(doc, sheets);
   const ctx = doc.context;
   const pages = doc.getPages();
   // Também as de fora: se a exclusão foi desfeita, a anotação voltou como cópia do app.

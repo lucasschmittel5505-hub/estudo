@@ -29,9 +29,21 @@ export interface SyncStatus {
 
 export type OfflineFileState = 'none' | 'queued' | 'downloading' | 'ready';
 
+/** O que há numa pasta marcada, contando as subpastas. */
+export type FolderProgress = {
+  total: number;
+  /** Quantos já estão no aparelho. */
+  ready: number;
+  bytes: number;
+  /** false = falta ver o que há em alguma pasta. */
+  known: boolean;
+};
+
 export type OfflineSnapshot = {
   /** Estado de cada PDF conhecido. Ausente = 'none'. */
   files: Record<string, OfflineFileState>;
+  /** Andamento das pastas marcadas e de tudo o que há dentro delas. */
+  folders: Record<string, FolderProgress>;
   /** PDFs e pastas marcados pelo usuário para ficar sempre no aparelho. */
   pinnedFiles: ReadonlySet<string>;
   pinnedFolders: ReadonlySet<string>;

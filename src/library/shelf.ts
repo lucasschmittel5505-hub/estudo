@@ -7,7 +7,7 @@ import type { Crumb, Item } from './model';
 
 /** Janelas da biblioteca. */
 export type Dialog =
-  | { kind: 'new'; parent: Crumb[] }
+  | { kind: 'new' | 'notebook'; parent: Crumb[] }
   | { kind: 'rename'; target: { kind: 'folder' | 'pdf'; id: string; name: string }; parentId?: string }
   | { kind: 'style'; folder: Crumb };
 
@@ -23,6 +23,8 @@ export type ShelfContext = {
   open: (item: Item) => void;
   toggleFavorite: (item: Item) => void;
   removeRoot: (id: string) => void;
+  /** Envia o que falta e busca o que mudou. */
+  syncNow: () => void;
   /** Dá para perguntar ao Drive agora. */
   live: boolean;
   /** Existe quando a barra lateral está fechada. */

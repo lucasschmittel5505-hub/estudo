@@ -3,10 +3,11 @@
  * e libera a memória das que saem da tela. A imagem da página fica guardada enquanto a
  * miniatura aparece: quando as marcas mudam, só elas são desenhadas de novo.
  */
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 
 import type { DocumentStore } from '../annotations/documentStore';
 import { activity } from './activity';
+import { Icon } from '../ui/Icon';
 import { drawAnnotation, mergeHighlights } from './canvasRender';
 import { releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy } from './pdfjs';
 import { enqueue, PRIORITY } from './renderQueue';
@@ -22,17 +23,23 @@ type Props = {
   /** Muda quando anotações do arquivo passam a ser desenhadas pelo app (e não pelo pdf.js). */
   hiddenVersion: number;
   current: number;
+  /** Páginas marcadas, em ordem. */
+  marked: number[];
   onGo: (i: number) => void;
 };
 
-export function PageThumbs({ doc, sizes, ink, hiddenVersion, current, onGo }: Props) {
+export function PageThumbs({ doc, sizes, ink, hiddenVersion, current, marked, onGo }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
+  const [wantMarked, setWantMarked] = useState(false);
+  // Sem nenhuma marcada, volta a mostrar todas.
+  const onlyMarked = wantMarked && marked.length > 0;
+  const isMarked = new Set(marked);
 
   // Mantém a página atual visível no painel.
   useEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-thumb="${current}"]`);
     el?.scrollIntoView({ block: 'nearest' });
-  }, [current]);
+  }, [current, onlyMarked]);
 
   return (
     <aside className="thumbs" aria-label="Páginas">
@@ -42,9 +49,25 @@ export function PageThumbs({ doc, sizes, ink, hiddenVersion, current, onGo }: Pr
           {current + 1} de {sizes.length}
         </span>
       </div>
+      {marked.length > 0 && (
+        <div className="thumbs-filter" role="group" aria-label="Quais páginas mostrar">
+          <button aria-pressed={!onlyMarked} onClick={() => setWantMarked(false)}>
+            Todas
+          </button>
+          <button aria-pressed={onlyMarked} onClick={() => setWantMarked(true)} aria-label="Só as marcadas">
+            <Icon name="bookmark" size={16} fill />
+            {marked.length}
+          </button>
+        </div>
+      )}
       <div className="thumbs-list" ref={listRef}>
-        {sizes.map((s, i) => (
-          <button key={i} data-thumb={i} className={i === current ? 'thumb-item on' : 'thumb-item'} onClick={() => onGo(i)} aria-label={`Ir para a página ${i + 1}`}>
+        {sizes.map((s, i) => (onlyMarked && !isMarked.has(i)) ? null : (
+          <button key={i} data-thumb={i} className={i === current ? 'thumb-item on' : 'thumb-item'} onClick={() => onGo(i)} aria-label={`Ir para a página ${i + 1}${isMarked.has(i) ? ', marcada' : ''}`}>
+            {isMarked.has(i) && (
+              <span className="thumb-mark">
+                <Icon name="bookmark" size={20} fill />
+              </span>
+            )}
             <Thumb doc={doc} index={i} size={s} ink={ink} hiddenVersion={hiddenVersion} />
             <span className="thumb-num">{i + 1}</span>
           </button>

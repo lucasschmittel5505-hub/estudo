@@ -26,6 +26,7 @@ const viewer: Viewer<Doc> = {
   pageSizes: async (d) => Array.from({ length: d.pages }, () => ({ width: 595, height: 842 })),
   completeSizes: async () => null,
   extract: (b) => extract(b),
+  apply: async (b, c, sheets) => (await applyChanges(b, c.upserts, c.deletes, sheets)).bytes,
   hide: () => undefined,
   destroy: (d) => (d.destroyed = true),
 };

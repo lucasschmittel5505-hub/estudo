@@ -13,12 +13,13 @@ import { DEVICE } from '../ui/useSync';
 import { FolderGlyph, FolderMenu, Folders } from './Folders';
 import { useFolder } from './lists';
 import { arrange, byName, catalogue, fold, last, soft, toItem, type Crumb, type OpenContext } from './model';
-import { Mark, Pdfs } from './Pdfs';
+import { FolderMark, KeepLine } from './Keep';
+import { Pdfs } from './Pdfs';
 import type { ShelfContext } from './shelf';
 
 // ---------------------------------------------------------------- Cabeçalho
 
-function Header({ shelf, title, above, children }: { shelf: ShelfContext; title: string; above?: ReactNode; children?: ReactNode }) {
+function Header({ shelf, title, above, below, children }: { shelf: ShelfContext; title: string; above?: ReactNode; below?: ReactNode; children?: ReactNode }) {
   const opener = shelf.openSidebar && (
     <button className="icon-button side-opener" onClick={shelf.openSidebar} aria-label="Abrir a barra lateral">
       <Icon name="panel" size={22} />
@@ -37,6 +38,7 @@ function Header({ shelf, title, above, children }: { shelf: ShelfContext; title:
         <h1>{soft(title)}</h1>
         {children && <div className="lib-actions">{children}</div>}
       </div>
+      {below}
     </header>
   );
 }
@@ -94,7 +96,13 @@ function NewButton({ shelf, here }: { shelf: ShelfContext; here?: Crumb[] }) {
           anchor={menu}
           onClose={() => setMenu(null)}
           label="Novo"
-          items={here ? [{ label: 'Nova pasta', icon: 'folder-plus', onSelect: () => shelf.ask({ kind: 'new', parent: here }) }, add] : [add]}
+          items={here
+              ? [
+                  { label: 'Novo caderno', icon: 'notebook', onSelect: () => shelf.ask({ kind: 'notebook', parent: here }) },
+                  { label: 'Nova pasta', icon: 'folder-plus', onSelect: () => shelf.ask({ kind: 'new', parent: here }) },
+                  add,
+                ]
+              : [add]}
         />
       )}
     </>
@@ -159,13 +167,14 @@ export function Home({ shelf, roots, recents, favorites, live, lastSyncAt, onFol
 
   const appItems: (MenuItem | 'divider')[] = [
     'divider',
+    ...(roots.length ? [{ label: 'Sincronizar agora', icon: 'refresh', onSelect: shelf.syncNow }] : []),
     { label: 'Ajustes', icon: 'settings', onSelect: onSettings },
     ...(onLogout ? [{ label: 'Sair da conta', icon: 'exit', onSelect: onLogout }] : []),
   ];
 
   return (
     <>
-      <Header shelf={shelf} title={single?.name ?? (roots.length ? 'Início' : 'Acanto')}>
+      <Header shelf={shelf} title={single?.name ?? (roots.length ? 'Início' : 'Acanto')} below={single && <KeepLine shelf={shelf} trail={[single]} />}>
         {roots.length > 0 && <Search label="Buscar PDF ou pasta" value={query} onChange={setQuery} />}
         {roots.length > 0 && <NewButton shelf={shelf} here={single ? [single] : undefined} />}
         <button className="icon-button" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Menu">
@@ -241,7 +250,7 @@ function Region({ shelf, root, only, openedAt, live, lastSyncAt, onFolder }: Reg
             <button className="region-name" {...hold} onClick={() => onFolder([root])}>
               <FolderGlyph shelf={shelf} id={id} size={26} />
               <span className="ellipsis">{root.name}</span>
-              {shelf.kept.pinnedFolders.has(id) && <Mark state="ready" />}
+              <FolderMark shelf={shelf} id={id} />
               <Icon name="chevron-right" size={18} />
             </button>
           </h2>
@@ -268,7 +277,7 @@ function Region({ shelf, root, only, openedAt, live, lastSyncAt, onFolder }: Reg
   );
 }
 
-const Nothing = () => <p className="empty-line">Nenhum PDF aqui ainda. Toque em “Novo” para criar uma pasta aqui, ou ponha PDFs nela pelo Google Drive.</p>;
+const Nothing = () => <p className="empty-line">Nenhum PDF aqui ainda. Toque em “Novo” para criar um caderno ou uma pasta, ou ponha PDFs nela pelo Google Drive.</p>;
 
 // ---------------------------------------------------------------- Recentes e Favoritos
 
@@ -322,7 +331,7 @@ export function FolderView({ shelf, online, connected, single, trail, openedAt, 
 
   return (
     <>
-      <Header shelf={shelf} title={here.name} above={<Path trail={trail} onTrail={onTrail} single={single} />}>
+      <Header shelf={shelf} title={here.name} above={<Path trail={trail} onTrail={onTrail} single={single} />} below={<KeepLine shelf={shelf} trail={trail} />}>
         <Search label="Buscar nesta pasta" value={query} onChange={setQuery} />
         <NewButton shelf={shelf} here={trail} />
         <button className="icon-button" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Opções da pasta">
@@ -366,7 +375,14 @@ export function FolderView({ shelf, online, connected, single, trail, openedAt, 
           trail={trail}
           anchor={menu}
           onClose={() => setMenu(null)}
-          more={[...viewItems(settings), { label: 'Atualizar', icon: 'refresh', onSelect: () => setReload((n) => n + 1) }]}
+          more={[...viewItems(settings), {
+              label: 'Sincronizar agora',
+              icon: 'refresh',
+              onSelect: () => {
+                shelf.syncNow();
+                if (live) setReload((n) => n + 1);
+              },
+            }]}
         />
       )}
     </>

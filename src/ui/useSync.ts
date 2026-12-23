@@ -7,7 +7,7 @@ import type { OfflineFileState, OfflineLibrary, OfflineSnapshot, SyncState, Sync
 export const DEVICE = /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'iPad';
 
 const never = () => () => undefined;
-const NO_OFFLINE: OfflineSnapshot = { files: {}, pinnedFiles: new Set(), pinnedFolders: new Set(), bytes: 0 };
+const NO_OFFLINE: OfflineSnapshot = { files: {}, folders: {}, pinnedFiles: new Set(), pinnedFolders: new Set(), bytes: 0 };
 
 export function useSyncState(sync: SyncStatus): SyncState {
   return useSyncExternalStore((fn) => sync.subscribe(fn), () => sync.getState());

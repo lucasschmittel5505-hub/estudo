@@ -17,10 +17,10 @@ import type { ScopeGuard } from '../repo/scopeGuard';
 import type { LocalStore, PendingSave } from '../storage/localStore';
 import { errorKind, friendlyMessage, MissingPagesError, TrashedError } from './errors';
 
-export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string; pageCount?: number };
+export type SaveTarget = { fileId: string; name: string; parentId: string; baseModifiedTime: string; pageCount?: number; sheets?: string[] };
 
 /** O que foi aplicado no PDF por um envio. */
-export type Sent = { upserts: Annotation[]; deletes: DeleteRef[]; revision: number };
+export type Sent = { upserts: Annotation[]; deletes: DeleteRef[]; revision: number; sheets?: string[] };
 
 export type FlushResult =
   | { kind: 'nothing' }
@@ -31,7 +31,7 @@ export type FlushResult =
 
 /** Quem grava e lê as anotações no PDF. apply pode consumir os bytes que recebe. */
 export type PdfEngine = {
-  apply(pdf: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]): Promise<ApplyResult>;
+  apply(pdf: Uint8Array, upserts: Annotation[], deletes: DeleteRef[], sheets?: string[]): Promise<ApplyResult>;
   extract(pdf: Uint8Array): Promise<ExtractedAnnotation[]>;
 };
 
@@ -101,9 +101,14 @@ export class SaveService {
       const allUpserts = [...(existing?.upserts.filter(others) ?? []), ...upserts];
       const allDeletes = [...(existing?.deletes.filter(others) ?? []), ...deletes];
       const uploading = existing?.status === 'uploading';
-      if (!allUpserts.length && !allDeletes.length && !uploading) return undefined;
+      // Folhas pedidas por outra sessão vêm antes, e contam no total de páginas.
+      const otherSheets = existing?.sheets?.filter((id) => !target.sheets?.includes(id)) ?? [];
+      const sheets = [...otherSheets, ...(target.sheets ?? [])];
+      if (!allUpserts.length && !allDeletes.length && !sheets.length && !uploading) return undefined;
       return {
         ...target,
+        pageCount: target.pageCount && target.pageCount + otherSheets.length,
+        sheets,
         upserts: allUpserts,
         deletes: allDeletes,
         attempted: existing?.attempted,
@@ -149,7 +154,7 @@ export class SaveService {
   /** Pega o que há para enviar e marca como "enviando". Sem mudanças, limpa o rascunho. */
   private take(fileId: string): Promise<PendingSave | undefined> {
     return this.store.updatePending(fileId, (p) => {
-      if (!p || (!p.upserts.length && !p.deletes.length)) return undefined;
+      if (!p || (!p.upserts.length && !p.deletes.length && !p.sheets?.length)) return undefined;
       const attempted = [...new Set([...(p.attempted ?? []), ...[...p.upserts, ...p.deletes].map((a) => a.id)])];
       return { ...p, attempted, status: 'uploading', updatedAt: Date.now() };
     });
@@ -166,7 +171,7 @@ export class SaveService {
 
         const pending = await this.take(fileId);
         if (!pending) return { kind: 'nothing' };
-        const sent: Sent = { upserts: pending.upserts, deletes: pending.deletes, revision: pending.revision };
+        const sent: Sent = { upserts: pending.upserts, deletes: pending.deletes, revision: pending.revision, sheets: pending.sheets };
         this.tell((w) => w.sending?.(fileId, sent));
 
         const result = await this.send(fileId, pending, sent, remote);
@@ -189,12 +194,12 @@ export class SaveService {
     const changedRemotely = remote.modifiedTime !== pending.baseModifiedTime;
     // Sempre a versão mais nova do Drive (do aparelho, se for a mesma).
     const latest = (await this.cachedVersion(fileId, remote.modifiedTime)) ?? (await this.drive.download(fileId));
-    const { bytes, pageCount, missing } = await this.engine.apply(latest, pending.upserts, pending.deletes);
+    const { bytes, pageCount, missing } = await this.engine.apply(latest, pending.upserts, pending.deletes, pending.sheets);
 
     if (missing || (changedRemotely && pending.pageCount !== undefined && pageCount !== pending.pageCount)) {
       // Páginas incluídas ou tiradas em outro lugar: as anotações cairiam na página errada.
       const base = await this.cachedVersion(fileId, pending.baseModifiedTime);
-      const onBase = base && (await this.engine.apply(base, pending.upserts, pending.deletes));
+      const onBase = base && (await this.engine.apply(base, pending.upserts, pending.deletes, pending.sheets));
       // Nunca dá por enviado o que não coube em página nenhuma.
       if (onBase ? onBase.missing : missing) throw new MissingPagesError();
       const copyBytes = onBase ? onBase.bytes : bytes;
@@ -238,11 +243,13 @@ export class SaveService {
       if (!p || p.revision === sent.revision) return undefined;
       const mentioned = new Set([...p.upserts, ...p.deletes].map((a) => a.id));
       const undone = sent.upserts.filter((a) => !mentioned.has(a.id)).map((a) => ({ id: a.id }));
+      const sheets = p.sheets?.filter((id) => !sent.sheets?.includes(id)) ?? [];
       return {
         ...p,
         deletes: [...p.deletes, ...undone],
         baseModifiedTime: file.modifiedTime,
-        pageCount,
+        sheets,
+        pageCount: pageCount + sheets.length,
         attempted: undefined,
         status: 'draft',
         lastError: undefined,

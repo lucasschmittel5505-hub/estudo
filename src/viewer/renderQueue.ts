@@ -13,6 +13,9 @@ type Job = {
 
 export const PRIORITY = { quick: 0, sharp: 1, detail: 2, near: 3, text: 5, thumb: 6 } as const;
 
+/** Uma tarefa que não responde neste tempo deixa as outras passarem. */
+const STUCK_MS = 20_000;
+
 let jobs: Job[] = [];
 let current: { job: Job; ac: AbortController; priority: number } | null = null;
 let pumpQueued = false;
@@ -42,15 +45,25 @@ function pump() {
   const job = best;
   jobs = jobs.filter((j) => j !== job);
   const ac = new AbortController();
-  current = { job, ac, priority: bestP };
-  void job
-    .run(ac.signal)
-    .catch(() => undefined)
-    .then(() => {
-      current = null;
-      if (ac.signal.aborted && !job.dead) jobs.push(job);
-      kickQueue();
-    });
+  const mine = { job, ac, priority: bestP };
+  current = mine;
+  let watch: ReturnType<typeof setTimeout> | undefined;
+  const leave = () => {
+    clearTimeout(watch);
+    if (current !== mine) return;
+    current = null;
+    if (ac.signal.aborted && !job.dead) jobs.push(job);
+    kickQueue();
+  };
+  // Cancelada, a vez passa na hora: com o PDF fechado no meio, o pdf.js nunca responde, e
+  // esperar por ele deixaria em branco as páginas de todas as abas.
+  ac.signal.addEventListener('abort', leave);
+  const check = () => {
+    if (activity.busy() || globalThis.document?.visibilityState === 'hidden') watch = setTimeout(check, STUCK_MS);
+    else leave();
+  };
+  watch = setTimeout(check, STUCK_MS);
+  void job.run(ac.signal).then(leave, leave);
 }
 
 /** Reavalia a fila (mudou a rolagem, a página principal...). */

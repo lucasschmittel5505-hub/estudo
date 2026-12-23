@@ -1,9 +1,12 @@
 import type { Annotation } from '../annotations/model';
 import type { DeleteRef, ExtractedAnnotation } from '../annotations/pdfAnnotations';
+import type { Paper } from '../notebook/paper';
 
 export type WorkerRequest =
   | { id: number; type: 'extract'; bytes: Uint8Array }
-  | { id: number; type: 'apply'; bytes: Uint8Array; upserts: Annotation[]; deletes: DeleteRef[] };
+  | { id: number; type: 'apply'; bytes: Uint8Array; upserts: Annotation[]; deletes: DeleteRef[]; sheets?: string[] }
+  | { id: number; type: 'page'; bytes: Uint8Array; index: number }
+  | { id: number; type: 'notebook'; color: string; paper: Paper };
 
 export type WorkerResponse =
   | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array; pageCount?: number; missing?: number }
@@ -54,7 +57,7 @@ async function call(req: NoId<WorkerRequest>): Promise<Extract<WorkerResponse, {
       waiting.set(id, { resolve, reject });
       timer = setTimeout(watchdog, TIMEOUT_MS);
       // Os bytes são entregues ao worker (sem cópia): quem chamou não pode mais usá-los.
-      getWorker().postMessage({ ...req, id }, [req.bytes.buffer]);
+      getWorker().postMessage({ ...req, id }, 'bytes' in req ? [req.bytes.buffer] : []);
     });
     if (res.ok) return res;
     const err = new Error(res.error);
@@ -72,7 +75,16 @@ export async function extractInWorker(bytes: Uint8Array): Promise<ExtractedAnnot
 }
 
 /** Aplica as mudanças num PDF fora da tela principal. Consome os bytes. */
-export async function applyInWorker(bytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[]) {
-  const res = await call({ type: 'apply', bytes, upserts, deletes });
+export async function applyInWorker(bytes: Uint8Array, upserts: Annotation[], deletes: DeleteRef[], sheets?: string[]) {
+  const res = await call({ type: 'apply', bytes, upserts, deletes, sheets });
   return { bytes: res.bytes!, pageCount: res.pageCount!, missing: res.missing ?? 0 };
+}
+
+/** Um PDF só com a página pedida. Consome os bytes. */
+export async function pageInWorker(bytes: Uint8Array, index: number): Promise<Uint8Array> {
+  return (await call({ type: 'page', bytes, index })).bytes!;
+}
+
+export async function notebookInWorker(color: string, paper: Paper): Promise<Uint8Array> {
+  return (await call({ type: 'notebook', color, paper })).bytes!;
 }

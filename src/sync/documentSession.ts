@@ -46,6 +46,8 @@ export type Viewer<Doc> = {
   pageSizes(doc: Doc): Promise<PageSize[]>;
   /** Confere os tamanhos supostos. null se já estavam certos. */
   completeSizes(doc: Doc, sizes: PageSize[]): Promise<PageSize[] | null>;
+  /** Aplica mudanças e folhas novas numa cópia dos bytes. */
+  apply(bytes: Uint8Array, changes: Changes, sheets: string[]): Promise<Uint8Array>;
   /** Pode consumir os bytes. */
   extract(bytes: Uint8Array): Promise<ExtractedAnnotation[]>;
   /** Esconde do desenho do PDF as anotações que o app desenha. */
@@ -74,6 +76,7 @@ let lastRevision = 0;
 /** Número sempre crescente, para o salvamento saber se algo mudou durante um envio. */
 const nextRevision = () => (lastRevision = Math.max(Date.now(), lastRevision + 1));
 
+const NO_CHANGES: Changes = { upserts: [], deletes: [] };
 const isEmpty = (c: Changes) => c.upserts.length === 0 && c.deletes.length === 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -156,10 +159,12 @@ export class DocumentSession<Doc> implements OpenSession {
         const pending = await store.getPending(this.id);
         local = { pdf: await repo.open(this.id), pending };
       }
-      const { pdf } = local;
+      let { pdf } = local;
       let { pending } = local;
       let blocked: string | null = null;
       this.fileBytes = pdf.bytes.byteLength;
+      // Folhas que ainda não chegaram ao Drive: a cópia guardada não as tem.
+      if (pending?.sheets?.length) pdf = { ...pdf, bytes: await viewer.apply(pdf.bytes, NO_CHANGES, pending.sheets) };
       const doc = await viewer.load(pdf.bytes);
       const sizes = await this.sizesOf(doc, pdf);
       if (this.closed) return viewer.destroy(doc);
@@ -184,6 +189,7 @@ export class DocumentSession<Doc> implements OpenSession {
           parentId: pdf.parentId,
           baseModifiedTime: pending?.baseModifiedTime ?? pdf.modifiedTime,
           pageCount: sizes.length,
+          sheets: pending?.sheets ?? [],
         };
       }
       this.remoteVersion = pdf.modifiedTime;
@@ -284,7 +290,7 @@ export class DocumentSession<Doc> implements OpenSession {
     this.saveCost = performance.now() - start;
     try {
       await writing;
-      if (!isEmpty(changes) && this.state.status.kind !== 'sending' && this.state.status.kind !== 'local') this.set({ status: { kind: 'local' } });
+      if ((!isEmpty(changes) || this.target.sheets?.length) && this.state.status.kind !== 'sending' && this.state.status.kind !== 'local') this.set({ status: { kind: 'local' } });
     } catch (err) {
       console.error('Falha ao gravar no aparelho', err);
       if (this.savedRevision === ink.revision) this.savedRevision = before;
@@ -339,7 +345,7 @@ export class DocumentSession<Doc> implements OpenSession {
     // Rascunho de outra aba: a tela não tem o que foi enviado; a versão nova chega por refresh().
     if (!this.knownDrafts.has(res.sent.revision)) return void this.refresh();
 
-    this.target = { ...this.target, fileId: res.file.id, name: res.file.name, baseModifiedTime: res.file.modifiedTime };
+    this.target = { ...this.target, fileId: res.file.id, name: res.file.name, baseModifiedTime: res.file.modifiedTime, sheets: this.target.sheets?.filter((id) => !res.sent.sheets?.includes(id)) };
     this.behind = res.kind === 'saved' && (res.merged || this.behind);
     if (!this.behind) this.remoteVersion = res.file.modifiedTime;
     const settle = () => {
@@ -353,7 +359,7 @@ export class DocumentSession<Doc> implements OpenSession {
     if (res.kind === 'conflict') this.set({ status: { kind: 'conflict', name: res.file.name } });
     else {
       this.set({ status: { kind: 'sent' } });
-      if (res.merged) void this.refresh();
+      if (this.behind) void this.refresh();
     }
   }
 
@@ -414,8 +420,8 @@ export class DocumentSession<Doc> implements OpenSession {
         else if (this.isQuiet() && ink.revision === this.savedRevision) break;
       }
       const old = this.state.loaded!;
-      if (sizes.length !== old.sizes.length && !isEmpty(ink.changes())) {
-        // As anotações daqui cairiam na página errada: o próximo envio cria a cópia de conflito.
+      if (this.target.sheets?.length || (sizes.length !== old.sizes.length && !isEmpty(ink.changes()))) {
+        // As anotações daqui cairiam na página errada (ou a folha nova sumiria da tela): o próximo envio resolve.
         this.scheduleUpload();
         return true;
       }
@@ -438,6 +444,67 @@ export class DocumentSession<Doc> implements OpenSession {
     } finally {
       if (!swapped) viewer.destroy(doc);
     }
+  }
+
+  // ----- Caderno e cópias -----
+
+  /** A cópia guardada na versão em que as anotações se apoiam (baixa se não estiver no aparelho). */
+  private async baseBytes(): Promise<Uint8Array> {
+    const { store, repo } = this.d;
+    const fileId = this.fileId();
+    for (let i = 0; i < 20; i++) {
+      const file = await store.getCachedFile(fileId);
+      if (file && (!this.target || file.modifiedTime === this.target.baseModifiedTime)) return file.bytes;
+      if (!file) break;
+      // Um envio está terminando: a cópia guardada e a tela já vão se acertar.
+      await sleep(50);
+    }
+    return (await repo.open(fileId)).bytes;
+  }
+
+  /**
+   * Acrescenta uma folha igual no fim do caderno e a mostra na hora. Ela vai para o
+   * rascunho do aparelho e sobe junto com as anotações, com ou sem internet agora.
+   */
+  async addSheet(id: string): Promise<void> {
+    await this.ready;
+    const { viewer } = this.d;
+    if (!this.target || !this.ink?.complete) throw new Error('O caderno ainda está abrindo.');
+    const base = await this.baseBytes();
+    const bytes = await viewer.apply(base, NO_CHANGES, [...(this.target.sheets ?? []), id]);
+    const doc = await viewer.load(bytes);
+    let swapped = false;
+    try {
+      const sizes = await viewer.pageSizes(doc);
+      const found = await viewer.extract(bytes);
+      while (!this.closed && activity.busy()) await sleep(50);
+      await this.d.beforeSwap?.();
+      const old = this.state.loaded;
+      if (this.closed || !old) return;
+      // O caderno mudou no Drive enquanto a folha era feita: tentar de novo já pega a versão certa.
+      if (sizes.length !== old.sizes.length + 1) throw new Error('O caderno mudou agora mesmo.');
+      swapped = true;
+      viewer.hide(doc, found.map((f) => f.ref).filter((r): r is string => !!r));
+      this.target = { ...this.target, pageCount: sizes.length, sheets: [...(this.target.sheets ?? []), id] };
+      this.savedRevision = -1;
+      this.set({ loaded: { ...old, doc, sizes }, hiddenVersion: this.state.hiddenVersion + 1 });
+      setTimeout(() => viewer.destroy(old.doc), 1500);
+      await this.saveLocal();
+      this.scheduleUpload();
+    } finally {
+      if (!swapped) viewer.destroy(doc);
+    }
+  }
+
+  /** O PDF como está na tela, com tudo o que ainda não foi enviado. */
+  async copy(): Promise<Uint8Array> {
+    await this.ready;
+    const bytes = await this.baseBytes();
+    // Protegido, ou com as anotações ilegíveis: vai como está.
+    if (this.state.readOnly || !this.target || !this.ink) return bytes;
+    const changes = this.ink.changes();
+    const sheets = this.target.sheets ?? [];
+    return isEmpty(changes) && !sheets.length ? bytes : this.d.viewer.apply(bytes, changes, sheets);
   }
 
   // ----- Fechar -----

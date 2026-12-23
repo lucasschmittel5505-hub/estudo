@@ -71,6 +71,8 @@ export type PendingSave = {
   baseModifiedTime: string;
   /** Número de páginas dessa versão: se mudar no Drive, não dá para juntar. */
   pageCount?: number;
+  /** Folhas acrescentadas ao caderno (ids). pageCount já conta com elas. */
+  sheets?: string[];
   /** Anotações criadas ou alteradas. */
   upserts: Annotation[];
   /** Anotações apagadas. */
@@ -126,6 +128,8 @@ function openDatabase(name: string) {
 
 export class LocalStore {
   private listeners = new Set<(topic: StoreTopic) => void>();
+  /** Posições já lidas ou gravadas: trocar de aba não espera o banco, que pode estar ocupado com um PDF grande. */
+  private views = new Map<string, ViewState>();
   /** Libera espaço (descarta PDFs menos usados) quando o aparelho enche. Devolve se liberou algo. */
   makeRoom: (() => Promise<boolean>) | null = null;
 
@@ -182,11 +186,31 @@ export class LocalStore {
   }
 
   async getView(fileId: string): Promise<ViewState | undefined> {
-    return (await this.run((db) => db.get('view', fileId))) as ViewState | undefined;
+    const known = this.views.get(fileId);
+    if (known) return known;
+    const saved = (await this.run((db) => db.get('view', fileId))) as ViewState | undefined;
+    // Uma posição mais nova pode ter sido gravada enquanto esta era lida.
+    if (saved && !this.views.has(fileId)) this.views.set(fileId, saved);
+    return this.views.get(fileId);
   }
 
   async setView(fileId: string, view: ViewState): Promise<void> {
+    this.views.set(fileId, view);
     await this.run((db) => db.put('view', view, fileId));
+  }
+
+  // ----- Páginas marcadas -----
+
+  getPageMarks(fileId: string): Promise<number[]> {
+    return this.getSetting<number[]>(`paginas.${fileId}`, []);
+  }
+
+  /** Marca ou desmarca. Devolve as que ficaram, em ordem. */
+  async togglePageMark(fileId: string, page: number): Promise<number[]> {
+    const now = await this.getPageMarks(fileId);
+    const next = now.includes(page) ? now.filter((p) => p !== page) : [...now, page].sort((a, b) => a - b);
+    await this.setSetting(`paginas.${fileId}`, next);
+    return next;
   }
 
   // ----- PDFs guardados no aparelho -----
@@ -469,7 +493,7 @@ export class LocalStore {
   async getAllViews(): Promise<Record<string, ViewState>> {
     const keys = (await this.run((db) => db.getAllKeys('view'))) as string[];
     const values = (await this.run((db) => db.getAll('view'))) as ViewState[];
-    return Object.fromEntries(keys.map((k, i) => [k, values[i]]));
+    return { ...Object.fromEntries(keys.map((k, i) => [k, values[i]])), ...Object.fromEntries(this.views) };
   }
 }
 
