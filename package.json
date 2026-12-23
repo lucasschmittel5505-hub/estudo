@@ -1,7 +1,7 @@
 {
   "name": "estudo",
   "private": true,
-  "version": "1.0.0-beta.2",
+  "version": "1.0.0-beta.3",
   "type": "module",
   "scripts": {
     "prepare-assets": "node scripts/copy-pdfjs.mjs && node scripts/make-icons.mjs",
