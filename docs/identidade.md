@@ -35,7 +35,7 @@ Papel `#1e252d`, tinta `#e2ded4`. Desligado de fábrica, porque letra escura em 
 
 - A claridade se inverte e o matiz fica: texto vermelho continua vermelho.
 - Fotos e exames não mudam; figura em fundo branco só perde um pouco do brilho. Página escaneada escurece inteira. Página que já é escura ou colorida fica como está.
-- A conversão acontece uma vez, quando a página é desenhada (`src/viewer/nightPaper.ts`). Nada de filtro ligado durante a rolagem ou a escrita.
+- A conversão acontece uma vez, quando a página é desenhada (`src/viewer/nightPaper.ts`). Nada de filtro sobre a página durante a rolagem ou a escrita. As miniaturas do painel não se invertem, só perdem brilho.
 
 ## Letras
 

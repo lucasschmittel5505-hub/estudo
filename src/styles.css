@@ -2275,7 +2275,7 @@ input[type='range'] {
   top: -5px;
   right: 4px;
   z-index: 1;
-  color: #a94846;
+  color: var(--thread);
 }
 
 .thumb-canvas {
