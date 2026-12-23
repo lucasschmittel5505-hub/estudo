@@ -9,20 +9,50 @@ import {
   type PageViewport,
   type PDFDocumentProxy,
   type PDFPageProxy,
+  PDFWorker,
 } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 import { PDFJS_ASSETS } from '../config';
 import { activity } from './activity';
 import { figureBoxes, type Box } from './pageFigures';
+import workerUrl from './pdfjsWorker?worker&url';
 import type { FontWidths } from './textChars';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 export type { PageViewport, PDFDocumentProxy, PDFPageProxy };
 
-export function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+/**
+ * Cada PDF tem o seu processo do pdf.js (fechar o PDF devolve toda a memória dele). O
+ * próximo já fica ligado: carregar o programa do pdf.js é boa parte da espera ao abrir.
+ */
+let spare: PDFWorker | null = null;
+const workers = new WeakMap<PDFDocumentProxy, PDFWorker>();
+
+export function warmPdf() {
+  spare ??= new PDFWorker();
+}
+
+export function closePdf(doc: PDFDocumentProxy) {
+  void doc.loadingTask.destroy().finally(() => workers.get(doc)?.destroy());
+}
+
+export async function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+  const worker = spare ?? new PDFWorker();
+  spare = null;
+  try {
+    const doc = await openPdf(bytes, worker);
+    workers.set(doc, worker);
+    return doc;
+  } catch (err) {
+    worker.destroy();
+    throw err;
+  }
+}
+
+function openPdf(bytes: Uint8Array, worker: PDFWorker): Promise<PDFDocumentProxy> {
   return getDocument({
+    worker,
     // O pdf.js transfere o buffer para o worker; manda uma cópia para manter o original.
     data: bytes.slice(),
     cMapUrl: `${PDFJS_ASSETS}cmaps/`,

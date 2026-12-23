@@ -5,7 +5,7 @@
 import { openDB, type IDBPDatabase, type IDBPTransaction } from 'idb';
 
 import type { Annotation } from '../annotations/model';
-import type { DeleteRef } from '../annotations/pdfAnnotations';
+import type { DeleteRef, ExtractedAnnotation } from '../annotations/pdfAnnotations';
 
 export type RootFolder = { id: string; name: string };
 
@@ -73,6 +73,11 @@ export type PendingSave = {
   baseModifiedTime: string;
   /** Número de páginas dessa versão: se mudar no Drive, não dá para juntar. */
   pageCount?: number;
+  /**
+   * O PDF nasceu aqui e ainda não existe no Drive: notes são as anotações do app sobre ele;
+   * name, o nome da primeira tentativa de criar (que pode ter chegado sem confirmação).
+   */
+  create?: { notes?: Record<string, string>; name?: string };
   /** Folhas acrescentadas ao caderno (ids). pageCount já conta com elas. */
   sheets?: string[];
   /** Anotações criadas ou alteradas. */
@@ -90,6 +95,9 @@ export type PendingSave = {
   lastError?: string;
   updatedAt: number;
 };
+
+type ReadNotes = { version: string; size: number; app: string; found: ExtractedAnnotation[] };
+const readKey = (fileId: string) => `lidas:${fileId}`;
 
 const DB_NAME = 'estudo';
 const DB_VERSION = 2;
@@ -187,6 +195,9 @@ export class LocalStore {
     await this.run((db) => db.put('kv', value, `setting:${key}`));
   }
 
+  /** A posição, se já é conhecida nesta sessão do app (sem esperar o banco). */
+  knownView = (fileId: string): ViewState | undefined => this.views.get(fileId);
+
   async getView(fileId: string): Promise<ViewState | undefined> {
     const known = this.views.get(fileId);
     if (known) return known;
@@ -240,6 +251,19 @@ export class LocalStore {
       ]);
       return { file: data && meta ? { ...meta, bytes: data.bytes } : undefined, pending: migratePending(pending) };
     });
+  }
+
+  /**
+   * As anotações já lidas desta versão do arquivo, para não reler o PDF inteiro a cada
+   * abertura. Vale só para os mesmos bytes (versão e tamanho) e para a mesma versão do app.
+   */
+  async getRead(fileId: string, version: string, size: number): Promise<ExtractedAnnotation[] | null> {
+    const kept = (await this.run((db) => db.get('kv', readKey(fileId)))) as ReadNotes | undefined;
+    return kept?.version === version && kept.size === size && kept.app === __APP_VERSION__ ? kept.found : null;
+  }
+
+  async putRead(fileId: string, version: string, size: number, found: ExtractedAnnotation[]): Promise<void> {
+    await this.run((db) => db.put('kv', { version, size, app: __APP_VERSION__, found } satisfies ReadNotes, readKey(fileId)));
   }
 
   /** Guarda um PDF. Com keepPages, os tamanhos das páginas já conhecidos continuam valendo. */
@@ -298,6 +322,13 @@ export class LocalStore {
     });
   }
 
+  /** Um PDF que nasce no aparelho: os bytes e o pedido para criá-lo no Drive, juntos ou nenhum. */
+  async putNew(file: NewCachedFile, pending: PendingSave): Promise<void> {
+    await this.writeFile(file, false, ['files', 'fileMeta', 'pending'], (tx) => tx.objectStore('pending').put(pending));
+    this.emit('pending');
+    this.emit('files');
+  }
+
   /** Atualiza só os dados do PDF guardado (nunca regrava os bytes). */
   async patchFileMeta(fileId: string, patch: Partial<Omit<FileMeta, 'fileId'>>): Promise<void> {
     await this.run(async (db) => {
@@ -310,9 +341,9 @@ export class LocalStore {
   async deleteCached(fileIds: string[]): Promise<void> {
     if (!fileIds.length) return;
     await this.run(async (db) => {
-      const tx = db.transaction(['files', 'fileMeta'], 'readwrite');
+      const tx = db.transaction(['files', 'fileMeta', 'kv'], 'readwrite');
       await Promise.all([
-        ...fileIds.flatMap((id) => [tx.objectStore('files').delete(id), tx.objectStore('fileMeta').delete(id)]),
+        ...fileIds.flatMap((id) => [tx.objectStore('files').delete(id), tx.objectStore('fileMeta').delete(id), tx.objectStore('kv').delete(readKey(id))]),
         tx.done,
       ]);
     });

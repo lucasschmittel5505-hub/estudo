@@ -97,3 +97,53 @@ describe('biblioteca espelhando o Drive', () => {
     await expect(repo.open('aula')).rejects.toBeInstanceOf(OutOfScopeError);
   });
 });
+
+describe('primeira abertura', () => {
+  const setup = async () => {
+    const drive = new FakeDrive();
+    const store = await LocalStore.open(uniqueDbName());
+    drive.addFolder('raiz', 'Medicina');
+    drive.addPdf('aula', 'Aula.pdf', 'raiz', await makePdf(1));
+    drive.addPdf('rg', 'RG.pdf', 'pessoal', await makePdf(1));
+    const repo = new LibraryRepository(drive, store);
+    await repo.addRoot({ id: 'raiz', name: 'Medicina' });
+    return { drive, store, repo };
+  };
+
+  it('baixa junto com a pergunta ao Drive, uma vez só', async () => {
+    const { drive, repo } = await setup();
+    await repo.list('raiz');
+    drive.calls.length = 0;
+    const pdf = await repo.open('aula');
+    expect(drive.calls.filter((c) => c.startsWith('download'))).toHaveLength(1);
+    expect(drive.calls[0]).toMatch(/^download/);
+    expect(pdf.bytes).toEqual(drive.files.get('aula')!.bytes);
+  });
+
+  it('se o arquivo mudou desde a lista, vale o que é baixado depois da pergunta', async () => {
+    const { drive, repo } = await setup();
+    await repo.list('raiz');
+    const [older, newer] = [drive.files.get('aula')!.bytes.slice(), await makePdf(3)];
+    const download = drive.download.bind(drive);
+    let first = true;
+    drive.download = async (id) => {
+      const bytes = await download(id);
+      if (!first) return bytes;
+      first = false;
+      drive.touchRemotely('aula', newer);
+      return older;
+    };
+    const getFile = drive.getFile.bind(drive);
+    drive.getFile = async (id) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return getFile(id);
+    };
+    expect((await repo.open('aula')).bytes).toEqual(newer);
+  });
+
+  it('não começa a baixar o que não está numa pasta escolhida', async () => {
+    const { drive, repo } = await setup();
+    await expect(repo.open('rg')).rejects.toThrow();
+    expect(drive.calls.some((c) => c.startsWith('download'))).toBe(false);
+  });
+});

@@ -2,9 +2,8 @@
  * Biblioteca: a barra lateral e o lugar aberto. Entrar numa pasta troca o conteúdo, não a
  * tela. Tudo aparece na hora com o que está guardado no aparelho e se atualiza por trás.
  */
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
-import { titleImage } from '../notebook/coverTitle';
 import type { Paper } from '../notebook/paper';
 import type { Services } from '../services';
 import { updateSettings, useSettings } from '../settings/settings';
@@ -13,13 +12,14 @@ import { addFolderBack, removeFolder } from '../sync/folders';
 import { Icon } from '../ui/Icon';
 import { SyncButton } from '../ui/SyncButton';
 import { canOpen, DEVICE, useOffline, useSyncState } from '../ui/useSync';
-import { NameSheet, StyleSheet } from './Dialogs';
+import { manageMessage, NameSheet, StyleSheet } from './Dialogs';
 import { FolderPicker } from './FolderPicker';
 import { NotebookSheet } from './NotebookSheet';
+import { draftNotebook } from './draftNotebook';
 import { loadCached, refreshList } from './lists';
 import { last, toRef, type Crumb, type OpenContext, type PdfEntry, type Place } from './model';
 import { Collection, FolderView, Home } from './Places';
-import type { Dialog, ShelfContext } from './shelf';
+import type { Dialog, ShelfActions, ShelfContext } from './shelf';
 import { Sidebar } from './Sidebar';
 import { useScrollMemory } from './useScrollMemory';
 
@@ -63,6 +63,29 @@ function useSidebar() {
   };
 }
 
+/** O que a biblioteca mostrava: ao voltar de um PDF ela nasce pronta, sem piscar. */
+const shown: { roots: RootFolder[] | null; recents: FileRef[]; favorites: FileRef[]; views: Record<string, ViewState>; pending: PendingSave[] } = {
+  roots: null,
+  recents: [],
+  favorites: [],
+  views: {},
+  pending: [],
+};
+
+/** Estado que sobrevive à saída da tela e só muda (e redesenha) se o conteúdo mudou mesmo. */
+function useShown<K extends keyof typeof shown>(key: K) {
+  const [value, setValue] = useState(shown[key]);
+  const put = useCallback(
+    (next: (typeof shown)[K]) => {
+      if (JSON.stringify(next) === JSON.stringify(shown[key])) return setValue(shown[key]);
+      shown[key] = next;
+      setValue(next);
+    },
+    [key],
+  );
+  return [value, put] as const;
+}
+
 export function LibraryScreen(props: Props) {
   const { services, place, onPlace, onOpen, onRenamed, onSettings, refreshKey, notice, onDismissNotice } = props;
   const { repo, store, sync, offline } = services;
@@ -70,11 +93,11 @@ export function LibraryScreen(props: Props) {
   const state = useSyncState(sync);
   const kept = useOffline(services);
   const sidebar = useSidebar();
-  const [roots, setRoots] = useState<RootFolder[] | null>(null);
-  const [recents, setRecents] = useState<FileRef[]>([]);
-  const [favorites, setFavorites] = useState<FileRef[]>([]);
-  const [views, setViews] = useState<Record<string, ViewState>>({});
-  const [pending, setPending] = useState<PendingSave[]>([]);
+  const [roots, setRoots] = useShown('roots');
+  const [recents, setRecents] = useShown('recents');
+  const [favorites, setFavorites] = useShown('favorites');
+  const [views, setViews] = useShown('views');
+  const [pending, setPending] = useShown('pending');
   const [picking, setPicking] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -86,12 +109,18 @@ export function LibraryScreen(props: Props) {
     setFavorites(fav);
     setViews(v);
     setPending(p);
-  }, [repo, store]);
+  }, [repo, store, setRoots, setRecents, setFavorites, setViews, setPending]);
 
   // Depois de cada envio ou busca, relê o que está guardado.
   useEffect(() => {
     void reload();
-  }, [reload, refreshKey, state.lastSyncAt, state.pendingCount, state.busy]);
+  }, [reload, refreshKey, state.lastSyncAt, state.pendingCount]);
+  const wasBusy = useRef(state.busy);
+  useEffect(() => {
+    // Terminou, mesmo que com erro: o começo não muda nada do que está guardado.
+    if (wasBusy.current && !state.busy) void reload();
+    wasBusy.current = state.busy;
+  }, [reload, state.busy]);
 
   useEffect(() => {
     if (!toast) return;
@@ -133,20 +162,43 @@ export function LibraryScreen(props: Props) {
   };
 
   const createNotebook = async (parent: Crumb[], name: string, color: string, paper: Paper) => {
-    const [{ notebookInWorker }, title] = await Promise.all([import('../workers/pdfWorkerClient'), titleImage(name)]);
-    const entry = await repo.createPdf(name, last(parent).id, await notebookInWorker(color, paper, title), color);
+    const entry = await repo.createPdf(name, last(parent).id, await draftNotebook(name, color, paper), color);
     // Abre já na primeira folha, e não na capa.
-    await store.setView(entry.id, { page: 1, zoom: 1, offsetInPage: -0.01, updatedAt: Date.now(), pageCount: 2 }).catch(() => undefined);
-    await loadCached(repo, last(parent).id);
+    void store.setView(entry.id, { page: 1, zoom: 1, offsetInPage: -0.01, updatedAt: Date.now(), pageCount: 2 }).catch(() => undefined);
+    void loadCached(repo, last(parent).id);
     onOpen(entry, { rootId: parent[0].id, path: parent.map((c) => c.name) });
   };
 
-  const rename = async ({ target, parentId }: Extract<Dialog, { kind: 'rename' }>, wanted: string) => {
-    const name = await repo.rename(target, wanted);
-    onRenamed(target.id, name);
-    if (parentId) await refreshList(repo, parentId).catch(() => loadCached(repo, parentId));
-    await reload();
-    setDialog(null);
+  /** O nome novo aparece na hora; se o Drive recusar, volta o antigo com um aviso. */
+  const rename = (dialog: Extract<Dialog, { kind: 'rename' }>, wanted: string) => {
+    const { target, parentId } = dialog;
+    const show = async (name: string) => {
+      onRenamed(target.id, name);
+      if (parentId) await loadCached(repo, parentId);
+      await reload();
+    };
+    return new Promise<void>((done, refuse) => {
+      let closed = false;
+      const early = (name: string) => {
+        closed = true;
+        setDialog(null);
+        void show(name);
+        done();
+      };
+      repo.rename(target, wanted, early).then(
+        async (name) => {
+          await show(name);
+          if (parentId) void refreshList(repo, parentId).catch(() => undefined);
+          setDialog((now) => (now === dialog ? null : now));
+          done();
+        },
+        async (err: unknown) => {
+          if (!closed) return refuse(err);
+          await show(target.kind === 'pdf' ? `${target.name}.pdf` : target.name);
+          setToast(`O nome não mudou. ${manageMessage(err)}`);
+        },
+      );
+    });
   };
 
   const paint = (id: string, color: string) =>
@@ -156,7 +208,47 @@ export function LibraryScreen(props: Props) {
   const pendingIds = useMemo(() => new Set(pending.map((p) => p.fileId)), [pending]);
 
   const live = state.online && state.connected;
+  useEffect(() => {
+    if (live) void repo.reserve().catch(() => undefined);
+  }, [repo, live]);
+  // As ações são sempre as mesmas funções: uma capa só se redesenha se algo dela mudou.
+  const actions: ShelfActions = {
+    open: ({ entry, ctx }) => {
+      if (canOpen(entry.id, state, kept)) onOpen(entry, ctx);
+      else setToast(`Este PDF não está guardado no ${DEVICE}. Conecte à internet para abrir.`);
+    },
+    toggleFavorite: (item) => {
+      const { id } = item.entry;
+      setFavorites(favoriteIds.has(id) ? favorites.filter((f) => f.id !== id) : [toRef(item), ...favorites]);
+      void store.toggleFavorite(toRef(item)).then(reload, reload);
+    },
+    removeRoot: (id) => void removeRoot(id),
+    syncNow: () => withDrive('Para sincronizar', () => void sync.syncNow()),
+    addFromDrive: () => withDrive('Para adicionar uma pasta do Drive', () => setPicking(true)),
+    ask: (d) => {
+      if (d.kind === 'style') setDialog(d);
+      // O caderno nasce no aparelho: com ids na reserva, nem precisa de internet.
+      else if (d.kind === 'notebook' && !live) repo.reserve(1).then(() => setDialog(d), () => withDrive('Para criar um caderno', () => setDialog(d)));
+      else withDrive(d.kind === 'new' ? 'Para criar uma pasta' : 'Para mudar o nome', () => setDialog(d));
+    },
+  };
+  const latest = useRef(actions);
+  useLayoutEffect(() => {
+    latest.current = actions;
+  });
+  const steady = useMemo<ShelfActions>(
+    () => ({
+      open: (item) => latest.current.open(item),
+      toggleFavorite: (item) => latest.current.toggleFavorite(item),
+      removeRoot: (id) => latest.current.removeRoot(id),
+      syncNow: () => latest.current.syncNow(),
+      addFromDrive: () => latest.current.addFromDrive(),
+      ask: (d) => latest.current.ask(d),
+    }),
+    [],
+  );
   const shelf: ShelfContext = {
+    ...steady,
     repo,
     live,
     views,
@@ -166,19 +258,7 @@ export function LibraryScreen(props: Props) {
     kept,
     offline,
     canOpen: (id) => canOpen(id, state, kept),
-    open: ({ entry, ctx }) => {
-      if (canOpen(entry.id, state, kept)) onOpen(entry, ctx);
-      else setToast(`Este PDF não está guardado no ${DEVICE}. Conecte à internet para abrir.`);
-    },
-    toggleFavorite: (item) => void store.toggleFavorite(toRef(item)).then(reload),
-    removeRoot: (id) => void removeRoot(id),
-    syncNow: () => withDrive('Para sincronizar', () => void sync.syncNow()),
     openSidebar: sidebar.open ? undefined : () => sidebar.set(true),
-    addFromDrive: () => withDrive('Para adicionar uma pasta do Drive', () => setPicking(true)),
-    ask: (d) => {
-      if (d.kind === 'style') setDialog(d);
-      else withDrive(d.kind === 'new' ? 'Para criar uma pasta' : d.kind === 'notebook' ? 'Para criar um caderno' : 'Para mudar o nome', () => setDialog(d));
-    },
   };
 
   const home = () => onPlace({ view: 'home' });
@@ -246,6 +326,7 @@ export function LibraryScreen(props: Props) {
         <NameSheet
           title="Nova pasta"
           action="Criar"
+          working="Criando…"
           note={`Ela é criada no Google Drive, dentro de “${last(dialog.parent).name}”.`}
           onSave={(name) => createFolder(last(dialog.parent).id, name)}
           onClose={() => setDialog(null)}
@@ -262,6 +343,7 @@ export function LibraryScreen(props: Props) {
         <NameSheet
           title={dialog.target.kind === 'pdf' ? 'Renomear PDF' : 'Renomear pasta'}
           action="Salvar"
+          working="Salvando…"
           start={dialog.target.name}
           note="O nome muda também no Google Drive."
           onSave={(name) => rename(dialog, name)}

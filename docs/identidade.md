@@ -9,11 +9,11 @@ O nome vem da folha de acanto, o ornamento mais conhecido de William Morris. A r
 - **Pastas:** desenho de pano tingido, com cor e ícone à escolha. A cor vai também para o Google Drive (que usa a mais próxima da paleta dele); a planta e o ícone ficam só no app. Pastas e cadernos são os pontos de cor forte da biblioteca: botões e textos em volta ficam quietos.
 - **Início:** com uma pasta só no app, ela é o próprio início, com as subpastas e os PDFs soltos à vista. Com várias, cada uma é uma região. Voltar sobe um nível.
 - **Uma ação principal por tela:** "Novo" na biblioteca, as ferramentas no leitor. O que se usa pouco fica nos três pontos.
-- **Mudanças no Drive:** criar pasta e caderno, renomear pasta ou PDF e mudar a cor, só dentro das pastas escolhidas e com internet na hora. Mover e apagar não existem no app.
+- **Mudanças no Drive:** criar pasta e caderno, renomear pasta ou PDF e mudar a cor, só dentro das pastas escolhidas. Pasta nova, nome e cor pedem internet; o caderno nasce no aparelho e sobe depois. Nome novo aparece na hora e volta se o Drive recusar. Mover e apagar não existem no app.
 - **Capas** são a primeira página do PDF, com um fio na cor da pasta embaixo. O mesmo fio está na aba.
 - **Fita marcadora:** na cor da pasta. Na capa, desce conforme a leitura e encontra o fio no fim; na página marcada, cai no canto da folha.
 - **Cadernos:** livro antigo de pano, com lombada, nervos, o ramo gravado e o título numa etiqueta. As medidas estão em `src/notebook/cover.ts` e servem à tela e ao PDF. Na biblioteca o título é sempre o nome de agora; a etiqueta impressa no PDF guarda o nome de quando ele foi criado. Caderno não tem fita de leitura.
-- **Abas**: na própria faixa do topo, sem segunda barra, com o botão de Início antes e o "+" logo depois. A da frente é uma folha; as outras, só o nome. No iPhone, um PDF só aparece como título. Só o PDF da frente ocupa memória.
+- **Abas**: na própria faixa do topo, sem segunda barra, com o botão de Início antes e o "+" logo depois. A da frente é uma folha; as outras, só o nome. No iPhone, um PDF só aparece como título. Além do PDF da frente, até três abas ficam abertas por trás (400 MB somados), para a volta ser na hora; ao sair do app, as maiores que 60 MB são soltas.
 
 O nome antigo (Margem) continua nas chaves internas (`margem.settings.v2`) e em anotações já gravadas. Não troque: as preferências se perderiam.
 

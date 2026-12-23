@@ -110,12 +110,23 @@ export class FakeDrive implements DriveClient {
     return meta;
   }
 
-  async createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>) {
+  async reserveIds(count: number) {
+    await this.call('reserve', String(count));
+    return Array.from({ length: count }, () => `novo-${this.nextId++}`);
+  }
+
+  async createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>, reserved?: string) {
     await this.call('create', name);
-    const id = `novo-${this.nextId++}`;
+    if (this.duringUpload) await this.duringUpload();
+    if (reserved && this.files.has(reserved)) throw new DriveHttpError(409, 'Drive: já existe (409)', 'fileIdInUse');
+    const id = reserved ?? `novo-${this.nextId++}`;
     this.addPdf(id, name, parentId, bytes.slice());
     const e = this.get(id);
     if (notes) e.meta = { ...e.meta, appProperties: notes };
+    if (this.loseNextResponse) {
+      this.loseNextResponse = false;
+      throw new TypeError('Failed to fetch');
+    }
     return { ...e.meta };
   }
 

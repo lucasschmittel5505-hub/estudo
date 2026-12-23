@@ -207,8 +207,18 @@ describe('guardar para uso sem internet', () => {
     expect(sync.getState().problem).toMatch(/espaço/);
   });
 
+  it('os avisos de download vêm juntos, e o último nunca se perde', async () => {
+    let told = 0;
+    await offline.pinFolder({ id: 'raiz', name: 'Medicina' });
+    offline.subscribe(() => told++);
+    await sync.syncNow();
+    await vi.waitFor(() => expect(offline.getSnapshot().folders.raiz).toMatchObject({ ready: 3, total: 3 }));
+    expect(told).toBeLessThan(8);
+  });
+
   it('a pasta marcada diz quanto falta, e só conta como guardada com tudo no aparelho', async () => {
     const seen: string[] = [];
+    offline.publishEvery = 0;
     offline.subscribe(() => {
       const p = offline.getSnapshot().folders.raiz;
       if (p?.known && seen.at(-1) !== `${p.ready}/${p.total}`) seen.push(`${p.ready}/${p.total}`);

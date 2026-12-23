@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { useBackStep } from './backGesture';
 import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
@@ -9,16 +9,17 @@ import { noteWhere, rememberOnHide, takeWhere } from './sync/resume';
 import { LogoutSheet } from './ui/LogoutSheet';
 import { LoginScreen, SetupScreen } from './ui/Welcome';
 import { addTab, closeTab, keepInRoots, loadTabs, renameTab, saveTabs, type OpenTab } from './tabs';
+import { Reader, Settings, useWarmReader, warmReader } from './warm';
 import { useIdleChores } from './useIdleChores';
 
-// O leitor (pdf.js e pdf-lib) só carrega quando um PDF é aberto: a biblioteca abre mais rápido.
-const ReaderScreen = lazy(() => import('./viewer/ReaderScreen').then((m) => ({ default: m.ReaderScreen })));
-const SettingsSheet = lazy(() => import('./settings/SettingsSheet').then((m) => ({ default: m.SettingsSheet })));
 const demo = new URLSearchParams(location.search).has('demo');
 
 const loginMessage = handleRedirect();
 /** Se o app foi ao Google, trocou de versão ou o iPad o encerrou, volta para onde estava. */
 const resumed = takeWhere<{ place: Place; current: OpenTab | null }>();
+
+// Volta direto a um PDF: o leitor carrega junto com o resto, e não depois.
+if (resumed?.current) void warmReader().catch(() => undefined);
 
 /** Só pede para entrar quem nunca entrou: com a sessão vencida o app continua inteiro. */
 const entered = demo || hasLoggedInBefore();
@@ -75,6 +76,8 @@ export default function App() {
   useEffect(() => noteWhere({ place, current }), [place, current]);
   useEffect(rememberOnHide, []);
   useIdleChores(services, settingsOpen || leaving ? 'sheet' : current ? 'reader' : 'library', entered && !demo);
+
+  useWarmReader(!!services);
 
   const open = useCallback(
     (entry: PdfEntry, ctx: OpenContext) => {
@@ -133,13 +136,11 @@ export default function App() {
 
   const leave = () => setLeaving(true);
   const settingsSheet = settingsOpen && (
-    <Suspense fallback={null}>
-      <SettingsSheet
-        offline={services.offline}
-        onClose={() => setSettingsOpen(false)}
-        onLogout={leave}
-      />
-    </Suspense>
+    <Settings
+      offline={services.offline}
+      onClose={() => setSettingsOpen(false)}
+      onLogout={leave}
+    />
   );
 
   const logoutSheet = leaving && (
@@ -148,15 +149,15 @@ export default function App() {
       onClose={() => setLeaving(false)}
       onConfirm={() => {
         if (!demo) logout();
-        location.reload();
+        void services.repo.dropReserve().finally(() => location.reload());
       }}
     />
   );
 
   if (current) {
     return (
-      <Suspense fallback={spinner}>
-        <ReaderScreen
+      <>
+        <Reader
           key={current.entry.id}
           entry={current.entry}
           services={services}
@@ -169,7 +170,7 @@ export default function App() {
         />
         {settingsSheet}
         {logoutSheet}
-      </Suspense>
+      </>
     );
   }
   return (

@@ -27,6 +27,7 @@ import {
   contains,
   copyMini,
   keepMini,
+  MAX_PIXELS,
   needsWindow,
   placeInPage,
   prepareLayer,
@@ -37,6 +38,7 @@ import {
   windowAround,
   type Area,
 } from './pageLayers';
+import { bankPage, getPage, knownPage, takePage } from './pageBank';
 import { fontWidths, releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy, type PDFPageProxy } from './pdfjs';
 import { LANDING_MS } from './restingHand';
 import { drawTip, hideTip, predicted, resetTip } from './penTip';
@@ -166,7 +168,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const inkSharpRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
   const tipRef = useRef<HTMLCanvasElement>(null);
-  const [page, setPage] = useState<PDFPageProxy | null>(null);
+  const [page, setPage] = useState<PDFPageProxy | null>(() => knownPage(doc, index));
   /** Imagem atual: canvas, pixels por ponto e com quais anotações escondidas. */
   const image = useRef<{ canvas: HTMLCanvasElement; density: number; version: string; mini: boolean } | null>(null);
   const version = `${hiddenVersion}${night ? ' noite' : ''}`;
@@ -175,7 +177,6 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const detail = useRef<{ canvas: HTMLCanvasElement; area: Area; scale: number } | null>(null);
   const inkArea = useRef<{ area: Area; scale: number } | null>(null);
   const liveArea = useRef<{ area: Area; scale: number } | null>(null);
-  const text = useRef<Promise<PageText> | null>(null);
   const textReady = useRef<PageText | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef(0);
@@ -197,7 +198,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   /** Posição da página na tela, lida uma vez por gesto (não a cada ponto). */
   const rectRef = useRef<DOMRect | null>(null);
   /** A página tem fundo próprio (não transparente): o grifo usa "multiplicar". */
-  const [opaque, setOpaque] = useState(false);
+  const [opaque, setOpaque] = useState(() => (page && backgrounds.get(page)) ?? false);
   /** Tentativas de desenhar que falharam (falta de memória, por exemplo). */
   const [tries, setTries] = useState(0);
   const retryTimer = useRef(0);
@@ -212,6 +213,10 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     retryTimer.current = window.setTimeout(() => setTries((n) => (image.current && n >= MAX_TRIES - 1 ? n : n + 1)), 500);
   };
   const roleRef = useRef(role);
+  const docRef = useRef(doc);
+  useEffect(() => {
+    docRef.current = doc;
+  }, [doc]);
   useEffect(() => {
     roleRef.current = role;
     kickQueue();
@@ -220,8 +225,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   useEffect(() => {
     let alive = true;
     let got: PDFPageProxy | null = null;
-    void doc
-      .getPage(index + 1)
+    void getPage(doc, index)
       .then((p) => {
         got = p;
         if (alive) setPage(p);
@@ -251,12 +255,13 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   };
 
   const loadText = (p: PDFPageProxy) => {
-    text.current ??= p.getTextContent().then((c) => {
-      const t = buildPageText(c.items, c.styles as never, fontWidths(p));
-      textReady.current = t;
-      return t;
-    });
-    return text.current;
+    let reading = texts.get(p);
+    if (!reading) {
+      reading = p.getTextContent().then((c) => buildPageText(c.items, c.styles as never, fontWidths(p)));
+      texts.set(p, reading);
+      reading.catch(() => texts.delete(p));
+    }
+    return reading.then((t) => (textReady.current = t));
   };
 
   // ---------------------------------------------------------- imagem da página
@@ -330,13 +335,14 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     const cancels: (() => void)[] = [];
     const start = () => {
       if (!image.current) {
-        // Versão leve na hora: só se a página já está à vista, ou se a rolagem está rápida.
+        // Versão leve: só com a rolagem rápida. Parada, ela só atrasaria a nítida.
         cancels.push(
           enqueue(
             () => {
               const r = roleRef.current;
-              if (r === 0 || image.current) return PRIORITY.quick;
-              return r === 3 ? PRIORITY.near + 1.5 : activity.isFastScroll() ? PRIORITY.near : null;
+              if (image.current) return PRIORITY.quick;
+              if (r === 3) return PRIORITY.near + 1.5;
+              return activity.isFastScroll() ? (r === 0 ? PRIORITY.quick : PRIORITY.near) : null;
             },
             async (signal) => {
               if (image.current) return;
@@ -352,7 +358,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
           () => {
             const r = roleRef.current;
             if (r === 3 || activity.isFastScroll()) return null;
-            return r === 0 ? PRIORITY.sharp : PRIORITY.near + r - 1;
+            if (r !== 0) return PRIORITY.near + r - 1;
+            return image.current ? PRIORITY.sharp : PRIORITY.quick;
           },
           async (signal) => {
             const c = await render(page, want, signal);
@@ -447,21 +454,19 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   useEffect(() => {
     const canvases = [markRef.current, inkRef.current, inkSharpRef.current, liveRef.current, tipRef.current];
     return () => {
+      dropDetail();
       cancelAnimationFrame(flowFrame.current);
       cancelAnimationFrame(frame.current);
       settling.current = [];
       ghosts.current = [];
       const img = image.current;
       if (img) {
-        if (!img.mini) keepMini(doc, `${index}:${img.version}`, img.canvas);
+        if (!img.mini) keepMini(docRef.current, `${index}:${img.version}`, img.canvas);
         img.canvas.remove();
-        releaseCanvas(img.canvas);
+        // Estava à vista (trocou de aba ou saltou para longe): fica pronta para a volta.
+        if (!img.mini && roleRef.current === 0) bankPage(docRef.current, index, img);
+        else releaseCanvas(img.canvas);
         image.current = null;
-      }
-      if (detail.current) {
-        detail.current.canvas.remove();
-        releaseCanvas(detail.current.canvas);
-        detail.current = null;
       }
       for (const c of canvases) if (c) releaseCanvas(c);
     };
@@ -652,6 +657,23 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     else paintOverlay();
   };
 
+  // Voltou a uma página que estava à vista há pouco: ela já aparece pronta no primeiro quadro.
+  const prepared = useRef(false);
+  useLayoutEffect(() => {
+    if (!vp || image.current) return;
+    const kept = takePage(doc, index, version);
+    if (!kept) return;
+    // setImage desenha as camadas quando a página está no papel noturno.
+    const turned = !!(night && page && knownLook(page));
+    setImage(kept.canvas, kept.density);
+    if (!turned) {
+      paintInk();
+      paintMarks();
+    }
+    prepared.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Redesenha quando muda o zoom ou as anotações desta página.
   useEffect(() => {
     if (!vp) return;
@@ -677,7 +699,9 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       paintInk();
       paintMarks();
     };
-    redraw();
+    if (prepared.current) shown.current = ink.forPage(index);
+    else redraw();
+    prepared.current = false;
     return ink.subscribePage(index, redraw);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vp, ink, index, scale, size]);
@@ -689,7 +713,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     const canvas = liveRef.current;
     const holder = holderRef.current;
     if (!canvas || !holder) return null;
-    if (!needsWindow(size, scale)) {
+    if (!needsWindow(size, scale, MAX_PIXELS)) {
       if (liveArea.current) canvas.removeAttribute('style');
       liveArea.current = null;
       return prepareLayer(canvas, size, scale, null, false);
@@ -721,7 +745,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         readyLive()?.clearRect(0, 0, 1, 1);
       };
       const timer = window.setTimeout(() => activity.whenFree(prepare), 30);
-      const off = needsWindow(size, scale) ? activity.onSettle(() => activity.whenFree(prepare)) : undefined;
+      const off = needsWindow(size, scale, MAX_PIXELS) ? activity.onSettle(() => activity.whenFree(prepare)) : undefined;
       return () => {
         alive = false;
         window.clearTimeout(timer);
@@ -1232,5 +1256,7 @@ function hasOwnBackground(page: PDFPageProxy, image: HTMLCanvasElement): boolean
   return result;
 }
 const backgrounds = new WeakMap<PDFPageProxy, boolean>();
+/** O texto de cada página, lido uma vez só enquanto o PDF está aberto. */
+const texts = new WeakMap<PDFPageProxy, Promise<PageText>>();
 
 export const PdfPage = memo(PdfPageImpl);

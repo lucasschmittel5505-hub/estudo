@@ -36,6 +36,10 @@ export class OfflineManager implements OfflineLibrary {
   postponed = false;
   private lastScanAt = 0;
   private turn = 0;
+  /** Durante os downloads, a tela é avisada no máximo a cada tanto (ms). */
+  publishEvery = 350;
+  private publishedAt = 0;
+  private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshing: Promise<void> | null = null;
   /** Ligados pelo sincronizador: pedir trabalho, qual PDF está aberto e esperar a vez. */
   wake: () => void = () => undefined;
@@ -48,7 +52,7 @@ export class OfflineManager implements OfflineLibrary {
     private limit: number,
   ) {
     store.onChange((topic) => {
-      if (topic === 'files') void this.trim().then(() => this.publish());
+      if (topic === 'files') void this.trim().then(() => this.publishSoon());
     });
     store.makeRoom = () => this.makeRoom();
   }
@@ -68,7 +72,19 @@ export class OfflineManager implements OfflineLibrary {
   };
   getSnapshot = () => this.snapshot;
 
+  /** Junta os avisos que vêm um atrás do outro: cada um relê o banco e redesenha a biblioteca. */
+  private publishSoon() {
+    if (this.publishTimer) return;
+    const wait = this.publishedAt + this.publishEvery - Date.now();
+    if (wait <= 0) return void this.publish();
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = undefined;
+      void this.publish();
+    }, wait);
+  }
+
   private async publish() {
+    this.publishedAt = Date.now();
     const turn = ++this.turn;
     const metas = await this.store.listFileMeta();
     const files: Record<string, OfflineFileState> = {};
@@ -148,8 +164,9 @@ export class OfflineManager implements OfflineLibrary {
   private async setPins(pins: Pins) {
     this.pins = pins;
     this.lastScanAt = 0;
-    await this.store.setSetting('offlinePins', pins);
-    await this.publish();
+    const kept = this.store.setSetting('offlinePins', pins);
+    await this.publish(); // a marca aparece sem esperar a gravação
+    await kept;
     this.wake();
   }
 
@@ -175,7 +192,7 @@ export class OfflineManager implements OfflineLibrary {
     const missing = [...wanted.values()].filter((w) => metas.get(w.id)?.modifiedTime !== w.modifiedTime).sort((a, b) => a.size - b.size);
     this.postponed = false;
     this.queue = new Map(missing.map((w) => [w.id, 'queued']));
-    await this.publish();
+    if (missing.length) await this.publish();
 
     let complete = true;
     for (const w of missing) {
@@ -189,7 +206,7 @@ export class OfflineManager implements OfflineLibrary {
         continue;
       }
       this.queue.set(w.id, 'downloading');
-      await this.publish();
+      this.publishSoon();
       try {
         complete = (await this.download(w)) && complete;
       } catch (err) {

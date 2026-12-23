@@ -9,6 +9,11 @@ import type { PageSize } from './pdfjs';
 
 /** Limite de pixels por canvas: o Safari do iPad derruba a página se passar muito da memória. */
 export const MAX_PIXELS = 5_000_000;
+/**
+ * Até aqui a página ainda cabe inteira e nítida num canvas só (A4 na largura do iPad
+ * deitado: 7,9 milhões). Sai mais barato, em tempo e em memória, do que base mais janela.
+ */
+export const WHOLE_PIXELS = 8_200_000;
 
 /** Retângulo dentro da página, em pixels da tela (css). */
 export type Area = { x: number; y: number; w: number; h: number };
@@ -19,15 +24,15 @@ export const screenDensity = () => window.devicePixelRatio || 1;
 export const alignToScreen = (v: number) => Math.round(v * screenDensity()) / screenDensity();
 
 /** Pixels por ponto do PDF que cabem no limite, sem passar do pedido. */
-export function capScale(size: PageSize, wanted: number, maxPixels = MAX_PIXELS) {
+export function capScale(size: PageSize, wanted: number, whole = WHOLE_PIXELS) {
   const area = size.width * wanted * size.height * wanted;
-  return area > maxPixels ? Math.sqrt(maxPixels / (size.width * size.height)) : wanted;
+  return area > whole ? Math.sqrt(MAX_PIXELS / (size.width * size.height)) : wanted;
 }
 
 /** O zoom passou do que a página inteira aguenta com nitidez? */
-export const needsWindow = (size: PageSize, scale: number) => {
+export const needsWindow = (size: PageSize, scale: number, whole = WHOLE_PIXELS) => {
   const wanted = scale * screenDensity();
-  return capScale(size, wanted) < wanted * 0.87;
+  return capScale(size, wanted, whole) < wanted * 0.87;
 };
 
 /** Parte da página à vista (sem folga); null se ela está fora da tela. */

@@ -52,6 +52,7 @@ beforeEach(async () => {
   await store.setRoots([{ id: 'raiz', name: 'Medicina' }]);
   restart();
   id = (await repo.createPdf('Cardio', 'raiz', await createNotebook('#3b6d57', 'pautado'))).id;
+  await saver.flush(id);
 });
 afterEach(() => {
   open.splice(0).forEach((s) => s.close());
@@ -67,6 +68,7 @@ it('nasce como PDF comum na pasta, com capa e uma folha, e já abre sem internet
 it('a cor da capa fica anotada no Drive e volta na lista, também depois de renomear', async () => {
   const made = await repo.createPdf('Neuro', 'raiz', await createNotebook('#a94a48', 'branco'), '#a94a48');
   expect(made.book).toBe('#a94a48');
+  await saver.flush(made.id);
   await repo.rename(made, 'Neurologia');
   expect(await repo.list('raiz')).toContainEqual(expect.objectContaining({ id: made.id, name: 'Neurologia.pdf', book: '#a94a48' }));
   // PDF comum não vira caderno.
@@ -97,6 +99,34 @@ it('a folha nova aparece na hora, recebe escrita e sobe com ela', async () => {
   expect(await pagesOf(inDrive())).toBe(3);
   expect((await extractAnnotations(inDrive())).map((e) => [e.annotation.id, e.annotation.page])).toEqual([[mark.id, 2]]);
   expect(await store.getPending(id)).toBeUndefined();
+});
+
+it('pedir a folha e fechar a aba em seguida não perde a folha nem o que falta enviar', async () => {
+  const s = await session();
+  const mark = makeInk(1);
+  s.getState().loaded!.ink.add(mark);
+  const adding = s.addSheet('f1');
+  s.close();
+  await adding;
+  expect(await store.getPending(id)).toMatchObject({ sheets: ['f1'], pageCount: 3, upserts: [{ id: mark.id }] });
+  restart();
+  const again = await session();
+  expect(shown(again)).toBe(3);
+  expect(again.getState().loaded!.ink.all().map((a) => a.id)).toEqual([mark.id]);
+  await again.upload();
+  expect(await pagesOf(inDrive())).toBe(3);
+  expect(await store.getPending(id)).toBeUndefined();
+});
+
+it('pedir a folha e trocar de aba: ela aparece na volta', async () => {
+  const s = await session();
+  const adding = s.addSheet('f1');
+  s.park();
+  await adding;
+  s.resume();
+  expect(shown(s)).toBe(3);
+  await s.upload();
+  expect(await pagesOf(inDrive())).toBe(3);
 });
 
 it('sem internet, a folha e o que foi escrito nela sobrevivem a fechar o app', async () => {

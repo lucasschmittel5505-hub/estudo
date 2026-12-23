@@ -51,17 +51,18 @@ export async function refreshList(repo: LibraryRepository, id: string): Promise<
 
 /**
  * Conhece o que há dentro das pastas à vista, para a contagem e a busca. Usa o que está
- * guardado; só a pasta nunca vista é perguntada ao Drive, uma por vez. Devolve como parar.
+ * guardado; só a pasta nunca vista é perguntada ao Drive, três por vez. Devolve como parar.
  */
 export function fillLists(repo: LibraryRepository, ids: string[], live: boolean): () => void {
   let alive = true;
   void (async () => {
     await Promise.all(ids.filter((id) => !lists.has(id)).map((id) => loadCached(repo, id)));
     if (!live) return;
-    for (const id of ids) {
-      if (!alive) return;
-      if (!lists.has(id)) await refreshList(repo, id).catch(() => (alive = false));
-    }
+    const missing = ids.filter((id) => !lists.has(id));
+    const ask = async () => {
+      for (let id = missing.shift(); alive && id; id = missing.shift()) await refreshList(repo, id).catch(() => (alive = false));
+    };
+    await Promise.all([ask(), ask(), ask()]);
   })();
   return () => {
     alive = false;

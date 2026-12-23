@@ -85,3 +85,23 @@ it('sem internet, nada muda no aparelho', async () => {
   await expect(repo.createFolder('Nova', 'cardio')).rejects.toThrow();
   expect((await repo.listCached('raiz'))![0].name).toBe('Cardiologia');
 });
+
+it('o nome novo aparece antes de o Drive responder, e volta se ele recusar', async () => {
+  await repo.list('raiz');
+  await repo.list('cardio');
+  const nameNow = async () => (await repo.listCached('raiz'))!.find((e) => e.id === 'cardio')!.name;
+  const seen: string[] = [];
+  await repo.rename({ kind: 'folder', id: 'cardio' }, 'Coração', (name) => seen.push(name, drive.files.get('cardio')!.meta.name));
+  expect(seen).toEqual(['Coração', 'Cardiologia']);
+  expect(await nameNow()).toBe('Coração');
+  expect(drive.files.get('cardio')!.meta.name).toBe('Coração');
+  drive.offline = true;
+  await expect(repo.rename({ kind: 'folder', id: 'cardio' }, 'Outro', (name) => seen.push(name))).rejects.toThrow();
+  expect(seen.at(-1)).toBe('Outro');
+  expect(await nameNow()).toBe('Coração');
+  // Nome repetido é recusado antes de qualquer mudança.
+  drive.offline = false;
+  await repo.createFolder('Pulmão', 'raiz');
+  await expect(repo.rename({ kind: 'folder', id: 'cardio' }, 'pulmão', (name) => seen.push(`!${name}`))).rejects.toBeInstanceOf(SameNameError);
+  expect(seen.some((s) => s.startsWith('!'))).toBe(false);
+});

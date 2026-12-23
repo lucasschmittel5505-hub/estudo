@@ -33,8 +33,13 @@ export interface DriveClient {
   download(fileId: string): Promise<Uint8Array>;
   /** Substitui o conteúdo de um PDF existente. O Drive guarda a versão anterior. */
   updateContent(fileId: string, bytes: Uint8Array): Promise<DriveFile>;
-  /** Cria um PDF novo, marcado como criado pelo app. notes: anotações do app sobre ele (appProperties). */
-  createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>): Promise<DriveFile>;
+  /**
+   * Cria um PDF novo, marcado como criado pelo app. notes: anotações do app sobre ele (appProperties).
+   * id: um dos reservados; se já houver um arquivo com ele, o Drive responde 409 e não muda nada.
+   */
+  createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>, id?: string): Promise<DriveFile>;
+  /** Reserva ids para arquivos que ainda vão ser criados: assim eles já nascem no aparelho com o id definitivo. */
+  reserveIds(count: number): Promise<string[]>;
   createFolder(name: string, parentId: string): Promise<DriveFile>;
   /** Muda só o nome ou a cor da pasta (o Drive usa a cor mais próxima da paleta dele). */
   updateLabel(fileId: string, label: { name?: string; folderColorRgb?: string }): Promise<DriveFile>;
@@ -139,8 +144,8 @@ export class HttpDriveClient implements DriveClient {
     return (await res.json()) as DriveFile;
   }
 
-  async createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>): Promise<DriveFile> {
-    const metadata = { name, parents: [parentId], mimeType: PDF_MIME, appProperties: { ...APP_PROPERTY, ...notes } };
+  async createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>, id?: string): Promise<DriveFile> {
+    const metadata = { id, name, parents: [parentId], mimeType: PDF_MIME, appProperties: { ...APP_PROPERTY, ...notes } };
     const boundary = `estudo-${crypto.randomUUID()}`;
     const body = new Blob(
       [
@@ -154,6 +159,12 @@ export class HttpDriveClient implements DriveClient {
     const params = new URLSearchParams({ uploadType: 'multipart', fields: FIELDS, supportsAllDrives: 'true' });
     const res = await this.request(`${UPLOAD}/files?${params}`, { method: 'POST', body }, TRANSFER_TIMEOUT_MS);
     return (await res.json()) as DriveFile;
+  }
+
+  async reserveIds(count: number): Promise<string[]> {
+    const params = new URLSearchParams({ count: String(count), space: 'drive', type: 'files', fields: 'ids' });
+    const res = await this.request(`${API}/files/generateIds?${params}`);
+    return ((await res.json()) as { ids: string[] }).ids;
   }
 
   createFolder(name: string, parentId: string): Promise<DriveFile> {

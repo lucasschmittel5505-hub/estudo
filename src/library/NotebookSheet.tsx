@@ -1,9 +1,11 @@
 /** Criar um caderno: nome, cor da capa e papel, com a amostra mudando na hora. */
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 
 import { PAPERS, paperMarks, type Paper } from '../notebook/paper';
 import { FOLDER_COLOR, FOLDER_PALETTE } from '../settings/settings';
 import { Sheet } from '../ui/Sheet';
+import { warmForNotebook } from '../warm';
+import { draftNotebook } from './draftNotebook';
 import { manageMessage } from './Dialogs';
 import { NotebookCover } from './NotebookCover';
 
@@ -34,6 +36,15 @@ export function NotebookSheet({ folder, onCreate, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim().replace(/\s+/g, ' ');
+
+  // Quem vai fazer o PDF e quem vai abri-lo já ficam prontos enquanto o nome é escrito.
+  useEffect(warmForNotebook, []);
+  // E o próprio PDF é feito nas pausas da escrita: ao tocar em Criar, ele já existe.
+  useEffect(() => {
+    if (!clean) return;
+    const timer = window.setTimeout(() => void draftNotebook(clean, color, paper).catch(() => undefined), 250);
+    return () => window.clearTimeout(timer);
+  }, [clean, color, paper]);
 
   const create = async () => {
     if (!clean || busy) return;

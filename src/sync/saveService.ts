@@ -12,7 +12,7 @@
  */
 import type { Annotation } from '../annotations/model';
 import type { ApplyResult, DeleteRef, ExtractedAnnotation } from '../annotations/pdfAnnotations';
-import type { DriveClient, DriveFile } from '../drive/driveClient';
+import { DriveHttpError, type DriveClient, type DriveFile } from '../drive/driveClient';
 import type { ScopeGuard } from '../repo/scopeGuard';
 import type { LocalStore, PendingSave } from '../storage/localStore';
 import { errorKind, friendlyMessage, MissingPagesError, TrashedError } from './errors';
@@ -104,9 +104,10 @@ export class SaveService {
       // Folhas pedidas por outra sessão vêm antes, e contam no total de páginas.
       const otherSheets = existing?.sheets?.filter((id) => !target.sheets?.includes(id)) ?? [];
       const sheets = [...otherSheets, ...(target.sheets ?? [])];
-      if (!allUpserts.length && !allDeletes.length && !sheets.length && !uploading) return undefined;
+      if (!allUpserts.length && !allDeletes.length && !sheets.length && !uploading && !existing?.create) return undefined;
       return {
         ...target,
+        create: existing?.create,
         pageCount: target.pageCount && target.pageCount + otherSheets.length,
         sheets,
         upserts: allUpserts,
@@ -117,6 +118,16 @@ export class SaveService {
         lastError: existing?.lastError,
         updatedAt: Date.now(),
       };
+    });
+  }
+
+  /** A folha pedida logo antes de o caderno fechar: entra no rascunho sem mexer no resto dele. */
+  async saveSheet(target: SaveTarget, id: string, revision: number): Promise<void> {
+    const base = (await this.store.getFileMeta(target.fileId))?.modifiedTime ?? target.baseModifiedTime;
+    await this.store.updatePending(target.fileId, (existing) => {
+      const now: PendingSave = existing ?? { ...target, sheets: [], baseModifiedTime: base, upserts: [], deletes: [], revision, status: 'draft', updatedAt: 0 };
+      if (now.sheets?.includes(id)) return now;
+      return { ...now, sheets: [...(now.sheets ?? []), id], pageCount: now.pageCount && now.pageCount + 1, revision, updatedAt: Date.now() };
     });
   }
 
@@ -154,7 +165,7 @@ export class SaveService {
   /** Pega o que há para enviar e marca como "enviando". Sem mudanças, limpa o rascunho. */
   private take(fileId: string): Promise<PendingSave | undefined> {
     return this.store.updatePending(fileId, (p) => {
-      if (!p || (!p.upserts.length && !p.deletes.length && !p.sheets?.length)) return undefined;
+      if (!p || (!p.upserts.length && !p.deletes.length && !p.sheets?.length && !p.create)) return undefined;
       const attempted = [...new Set([...(p.attempted ?? []), ...[...p.upserts, ...p.deletes].map((a) => a.id)])];
       return { ...p, attempted, status: 'uploading', updatedAt: Date.now() };
     });
@@ -162,7 +173,10 @@ export class SaveService {
 
   private async doFlush(fileId: string): Promise<FlushResult> {
     try {
-      if (!(await this.store.getPending(fileId))) return { kind: 'nothing' };
+      const first = await this.store.getPending(fileId);
+      if (!first) return { kind: 'nothing' };
+      const born = first.create && (await this.create(fileId, first.parentId));
+      if (born) return born;
       for (let round = 0; round < MAX_ROUNDS; round++) {
         const remote = await this.drive.getFile(fileId);
         if (remote.trashed) throw new TrashedError();
@@ -187,6 +201,47 @@ export class SaveService {
       }
       return { kind: 'error', error };
     }
+  }
+
+  /**
+   * Cria no Drive um PDF que nasceu no aparelho, já com tudo o que foi escrito nele. O id é
+   * reservado antes, então repetir nunca cria dois. null = ele já está lá (a resposta de uma
+   * tentativa anterior se perdeu): o que falta segue pelo caminho de sempre.
+   */
+  private async create(fileId: string, parentId: string): Promise<FlushResult | null> {
+    this.guard.remember?.(fileId, [parentId]);
+    await this.guard.assertInside(fileId);
+    const base = await this.store.getCachedFile(fileId);
+    const pending = await this.take(fileId);
+    if (!pending) return { kind: 'nothing' };
+    if (!base) throw new Error('A cópia deste caderno não está mais neste aparelho.');
+    const sent: Sent = { upserts: pending.upserts, deletes: pending.deletes, revision: pending.revision, sheets: pending.sheets };
+    this.tell((w) => w.sending?.(fileId, sent));
+    const { bytes, pageCount, missing } = await this.engine.apply(base.bytes, pending.upserts, pending.deletes, pending.sheets);
+    if (missing) throw new MissingPagesError();
+    const name = base.name ?? pending.name;
+    const tried = pending.create?.name;
+    if (!tried) await this.store.updatePending(fileId, (p) => p && { ...p, create: p.create && { ...p.create, name } });
+    let file: DriveFile;
+    try {
+      file = await this.drive.createFile(name, parentId, bytes, pending.create?.notes, fileId);
+    } catch (err) {
+      if (!(err instanceof DriveHttpError) || err.status !== 409) throw err;
+      // Já está lá, com o nome daquela vez. Se a troca falhar, a próxima tentativa passa aqui de novo.
+      if (tried && tried !== name) await this.drive.updateLabel(fileId, { name });
+      await this.store.updatePending(fileId, (p) => p && { ...p, create: undefined });
+      return null;
+    }
+    // Mudou de nome aqui enquanto era criado lá.
+    const wanted = async () => (await this.store.getFileMeta(fileId))?.name ?? file.name;
+    if ((await wanted()) !== file.name) file = await this.drive.updateLabel(fileId, { name: await wanted() });
+    // Sem o nome: o do aparelho pode ter mudado de novo agora mesmo, e é o que vale.
+    await this.finish(fileId, { ...file, name: undefined }, bytes, pageCount, sent);
+    if ((await wanted()) !== file.name) {
+      file = await this.drive.updateLabel(fileId, { name: await wanted() });
+      await this.store.patchFileMeta(fileId, { modifiedTime: file.modifiedTime });
+    }
+    return { kind: 'saved', file, merged: false, sent };
   }
 
   /** Uma tentativa de envio. null = o arquivo do Drive mudou no meio; é preciso recomeçar. */
@@ -238,7 +293,7 @@ export class SaveService {
    * sobre a versão nova do arquivo (aplicar de novo as mesmas mudanças não duplica
    * nada); o que foi enviado e apagado no meio tempo vira exclusão.
    */
-  private finish(fileId: string, file: DriveFile, bytes: Uint8Array, pageCount: number, sent: Sent): Promise<void> {
+  private finish(fileId: string, file: Omit<DriveFile, 'name'> & { name?: string }, bytes: Uint8Array, pageCount: number, sent: Sent): Promise<void> {
     return this.store.finishUpload({ fileId, name: file.name, parentId: file.parents?.[0], modifiedTime: file.modifiedTime, bytes }, (p) => {
       if (!p || p.revision === sent.revision) return undefined;
       const mentioned = new Set([...p.upserts, ...p.deletes].map((a) => a.id));
@@ -246,6 +301,7 @@ export class SaveService {
       const sheets = p.sheets?.filter((id) => !sent.sheets?.includes(id)) ?? [];
       return {
         ...p,
+        create: undefined,
         deletes: [...p.deletes, ...undone],
         baseModifiedTime: file.modifiedTime,
         sheets,

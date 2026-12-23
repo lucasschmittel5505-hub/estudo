@@ -9,6 +9,8 @@
 import { DocumentStore, type Changes } from '../annotations/documentStore';
 import type { ExtractedAnnotation } from '../annotations/pdfAnnotations';
 import { AUTOSAVE_MS } from '../config';
+import { nextRevision } from './revision';
+import { PDF_MIME, type DriveFile } from '../drive/driveClient';
 import type { LibraryRepository, OpenedPdf } from '../repo/libraryRepository';
 import type { LocalStore, PendingSave } from '../storage/localStore';
 import { activity } from '../viewer/activity';
@@ -33,6 +35,8 @@ export type SessionState<Doc> = {
   status: SaveStatus;
   /** Sobe quando anotações do arquivo passam a ser desenhadas pelo app (e não pelo pdf.js). */
   hiddenVersion: number;
+  /** Páginas com anotações nossas já no arquivo: só elas são redesenhadas quando ele acaba de ser lido. */
+  hiddenPages: ReadonlySet<number>;
   /** Preenchido quando o PDF não aceita anotações: motivo, para mostrar ao usuário. */
   readOnly: string | null;
 };
@@ -71,17 +75,20 @@ export type OpenSession = {
 
 /** Sem mudanças por este tempo (e sem gesto), dá para trocar o PDF sem atrapalhar. */
 const QUIET_MS = 2000;
+/** Fora da tela por mais que isto, pergunta ao Drive na volta se há versão nova. */
+const STALE_MS = 60_000;
 
-let lastRevision = 0;
-/** Número sempre crescente, para o salvamento saber se algo mudou durante um envio. */
-const nextRevision = () => (lastRevision = Math.max(Date.now(), lastRevision + 1));
+
+/** PDF que pesa na memória do iPad: fora da tela, só fica aberto enquanto o app está em uso. */
+export const HEAVY_BYTES = 60 * 1024 ** 2;
 
 const NO_CHANGES: Changes = { upserts: [], deletes: [] };
 const isEmpty = (c: Changes) => c.upserts.length === 0 && c.deletes.length === 0;
+const refsOf = (found: ExtractedAnnotation[]) => found.map((f) => f.ref).filter((r): r is string => !!r);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class DocumentSession<Doc> implements OpenSession {
-  private state: SessionState<Doc> = { loaded: null, loadError: null, status: { kind: 'idle' }, hiddenVersion: 0, readOnly: null };
+  private state: SessionState<Doc> = { loaded: null, loadError: null, status: { kind: 'idle' }, hiddenVersion: 0, hiddenPages: new Set(), readOnly: null };
   private listeners = new Set<() => void>();
   private target: SaveTarget | null = null;
   /** Versão do Drive que está aberta na tela. */
@@ -103,9 +110,17 @@ export class DocumentSession<Doc> implements OpenSession {
   private fileBytes = 0;
   private uploading: Promise<FlushResult | null> | null = null;
   private refreshing: Promise<void> | null = null;
-  /** Avisos de envio que chegaram antes de as anotações do arquivo serem lidas. */
+  /** Avisos de envio que chegaram antes de as anotações do arquivo serem already. */
   private early: (() => void)[] = [];
   private closed = false;
+  /** Fora da tela, mas ainda aberta (ver sessionBank.ts). */
+  private parked = false;
+  /** Chegou algo novo do Drive enquanto estava fora da tela: busca ao voltar. */
+  private missed = false;
+  private parkedAt = 0;
+  /** Versão que o aparelho guardava quando ela saiu da tela. */
+  private keptAtPark: Promise<string | undefined> = Promise.resolve(undefined);
+  private detach: (() => void) | undefined;
   private stops: (() => void)[] = [];
   ready: Promise<void>;
 
@@ -121,11 +136,12 @@ export class DocumentSession<Doc> implements OpenSession {
       beforeSwap?: () => Promise<void>;
       quietMs?: number;
       uploadIdleMs?: number;
+      heavyBytes?: number;
     },
   ) {
     this.stops.push(d.saver.watch({ sending: (id, sent) => this.onSending(id, sent), done: (id, res) => this.onSent(id, res) }));
     this.ready = this.open();
-    if (d.host) this.stops.push(d.host.attach(this));
+    this.detach = d.host?.attach(this);
   }
 
   getState = () => this.state;
@@ -136,6 +152,14 @@ export class DocumentSession<Doc> implements OpenSession {
     };
   };
   fileId = () => this.target?.fileId ?? this.id;
+  /** Tamanho do PDF aberto. */
+  get bytes() {
+    return this.fileBytes;
+  }
+  /** Dá para voltar a ela no estado em que está (senão, o certo é abrir o PDF de novo). */
+  get reusable() {
+    return !this.closed && !this.state.loadError && !this.state.readOnly && (this.state.status.kind !== 'error' || this.state.status.needsLogin) && this.fileId() === this.id;
+  }
   isQuiet = () => !activity.busy() && Date.now() - this.lastChangeAt >= (this.d.quietMs ?? QUIET_MS);
 
   private set(patch: Partial<SessionState<Doc>>) {
@@ -164,12 +188,20 @@ export class DocumentSession<Doc> implements OpenSession {
       let { pdf } = local;
       let { pending } = local;
       let blocked: string | null = null;
-      this.fileBytes = pdf.bytes.byteLength;
+      // Saiu da tela antes de abrir: um PDF enorme abre só quando voltarem a ele.
+      if (this.parked && pdf.bytes.byteLength > (this.d.heavyBytes ?? HEAVY_BYTES)) return this.close();
+      const size = (this.fileBytes = pdf.bytes.byteLength);
+      const version = pdf.modifiedTime;
+      const sheets = !!pending?.sheets?.length;
+      // Já already numa abertura anterior desta mesma versão: aparecem junto com a página.
+      const reading = sheets ? null : store.getRead(this.id, version, size).catch(() => null);
       // Folhas que ainda não chegaram ao Drive: a cópia guardada não as tem.
       if (pending?.sheets?.length) pdf = { ...pdf, bytes: await viewer.apply(pdf.bytes, NO_CHANGES, pending.sheets) };
       const doc = await viewer.load(pdf.bytes);
-      const sizes = await this.sizesOf(doc, pdf);
+      const [sizes, read] = await Promise.all([this.sizesOf(doc, pdf), reading]);
       if (this.closed) return viewer.destroy(doc);
+      // Antes do primeiro desenho: a página não precisa ser refeita depois.
+      if (read) viewer.hide(doc, refsOf(read));
 
       if (pending?.pageCount !== undefined && pending.pageCount !== sizes.length) {
         // O arquivo mudou de páginas desde estas anotações: primeiro elas vão para a cópia de conflito.
@@ -200,7 +232,14 @@ export class DocumentSession<Doc> implements OpenSession {
       this.stops.push(ink.subscribe(() => this.onChange()));
       this.set({ loaded: { doc, sizes, ink }, ...(blocked ? { readOnly: blocked, status: { kind: 'error', message: blocked, needsLogin: false } } : {}) });
       void this.settleSizes(doc, sizes, pdf);
-      await this.readAnnotations(doc, ink, pdf.bytes, pending);
+      if (pending?.create) this.scheduleUpload();
+      if (read) return await this.takeAnnotations(ink, read, pending);
+      const found = await this.readAnnotations(pdf.bytes);
+      if (!found || this.closed) return;
+      const taken = this.takeAnnotations(ink, found, pending);
+      this.hideOwn(doc, found);
+      if (!sheets) this.keepRead(version, size, found);
+      await taken;
     } catch (err) {
       this.set({ loadError: openMessage(err) });
     }
@@ -224,33 +263,39 @@ export class DocumentSession<Doc> implements OpenSession {
     }
   }
 
-  /** Anotações do arquivo: lidas em segundo plano. Enquanto isso já dá para escrever. */
-  private async readAnnotations(doc: Doc, ink: DocumentStore, bytes: Uint8Array, pending: PendingSave | undefined) {
-    let found: ExtractedAnnotation[];
+  /** Anotações do arquivo: already em segundo plano. Enquanto isso já dá para escrever. */
+  private async readAnnotations(bytes: Uint8Array): Promise<ExtractedAnnotation[] | null> {
     try {
-      found = await this.d.viewer.extract(bytes);
+      return await this.d.viewer.extract(bytes);
     } catch (err) {
       // O que for escrito continua indo para o rascunho; só não dá para juntar com o arquivo.
       const permanent = errorKind(err) === 'permanent';
       const message = permanent ? friendlyMessage(err) : 'Não deu para ler as anotações deste PDF. Feche e abra de novo.';
       this.set({ readOnly: message, status: { kind: 'error', message, needsLogin: false } });
-      return;
+      return null;
     }
-    if (this.closed) return;
+  }
+
+  private async takeAnnotations(ink: DocumentStore, found: ExtractedAnnotation[], pending: PendingSave | undefined) {
     const changedBefore = ink.revision > 0;
     for (const a of [...(pending?.upserts ?? []), ...(pending?.deletes ?? [])]) this.owned.add(a.id);
     ink.loadFromFile(found.map((f) => f.annotation), pending, pending?.attempted);
     if (!changedBefore) this.savedRevision = ink.revision;
-    this.hideOwn(doc, found);
     this.early.splice(0).forEach((fn) => fn());
     if (changedBefore) await this.saveLocal();
   }
 
+  /** Guarda o que foi lido, para a próxima abertura desta versão. */
+  private keepRead(version: string, size: number, found: ExtractedAnnotation[]) {
+    const id = this.fileId();
+    activity.whenFree(() => void this.d.store.putRead(id, version, size, found).catch(() => undefined));
+  }
+
   private hideOwn(doc: Doc, found: ExtractedAnnotation[]) {
-    const refs = found.map((f) => f.ref).filter((r): r is string => !!r);
-    if (!refs.length) return;
-    this.d.viewer.hide(doc, refs);
-    this.set({ hiddenVersion: this.state.hiddenVersion + 1 });
+    const own = found.filter((f) => f.ref);
+    if (!own.length) return;
+    this.d.viewer.hide(doc, refsOf(own));
+    this.set({ hiddenPages: new Set(own.map((f) => f.annotation.page)) });
   }
 
   // ----- Gravar no aparelho -----
@@ -333,7 +378,7 @@ export class DocumentSession<Doc> implements OpenSession {
   }
 
   private onSent(fileId: string, res: FlushResult) {
-    // O PDF ainda está abrindo: o aviso vale depois que as anotações forem lidas.
+    // O PDF ainda está abrindo: o aviso vale depois que as anotações forem already.
     if (!this.target && fileId === this.id) return void this.early.push(() => this.onSent(fileId, res));
     if (!this.target || fileId !== this.target.fileId) return;
     if (res.kind === 'error') {
@@ -376,9 +421,12 @@ export class DocumentSession<Doc> implements OpenSession {
     await this.refresh();
   }
 
-  /** Se o Drive tem versão mais nova, prepara por trás e troca quando não atrapalhar. */
-  refresh(): Promise<void> {
-    this.refreshing ??= this.doRefresh()
+  /**
+   * Se o Drive tem versão mais nova, prepara por trás e troca quando não atrapalhar.
+   * known: a versão que já está guardada no aparelho, para não perguntar ao Drive.
+   */
+  refresh(known?: DriveFile): Promise<void> {
+    this.refreshing ??= this.doRefresh(known)
       .catch((err: unknown) => {
         if (errorKind(err) === 'permanent') this.set({ status: { kind: 'error', message: friendlyMessage(err), needsLogin: false } });
       })
@@ -386,18 +434,23 @@ export class DocumentSession<Doc> implements OpenSession {
     return this.refreshing;
   }
 
-  private async doRefresh() {
+  private async doRefresh(known?: DriveFile) {
+    // Fora da tela não prepara nada: a troca acontece quando ela voltar.
+    if (this.parked) return void (this.missed = true);
+    if (known) return void (await this.tryRefresh(known));
     // Se algo for enviado durante o preparo, o que foi preparado já é velho: recomeça.
     for (let i = 0; i < 5; i++) if (await this.tryRefresh()) return;
   }
 
   /** false = a versão preparada ficou velha no meio e foi descartada. */
-  private async tryRefresh(): Promise<boolean> {
+  private async tryRefresh(known?: DriveFile): Promise<boolean> {
     const { repo, store, viewer, saver } = this.d;
     const ink = this.ink;
     if (!this.target || !ink?.complete) return true;
     const { fileId, baseModifiedTime: base } = this.target;
-    const meta = await repo.peek(fileId);
+    // Nasceu aqui e ainda não existe no Drive: não há o que perguntar.
+    if (!known && (await store.getPending(fileId))?.create) return true;
+    const meta = known ?? (await repo.peek(fileId));
     if (this.closed || meta.modifiedTime === this.remoteVersion) return true;
 
     // Depois de um envio que juntou mudanças, a versão nova já está no aparelho.
@@ -411,7 +464,10 @@ export class DocumentSession<Doc> implements OpenSession {
     try {
       const supposed = await viewer.pageSizes(doc);
       const sizes = (await viewer.completeSizes(doc, supposed)) ?? supposed;
-      const found = await viewer.extract(saved ? pdf.bytes : pdf.bytes.slice());
+      const size = pdf.bytes.byteLength;
+      const already = await store.getRead(fileId, pdf.modifiedTime, size).catch(() => null);
+      const found = already ?? (await viewer.extract(saved ? pdf.bytes : pdf.bytes.slice()));
+      if (!already) this.keepRead(pdf.modifiedTime, size, found);
       for (;;) {
         while (!this.closed && !this.isQuiet()) await sleep(Math.min(250, this.d.quietMs ?? 250));
         await this.saveLocal();
@@ -429,7 +485,7 @@ export class DocumentSession<Doc> implements OpenSession {
       }
       // Daqui até o fim da troca não há espera: nenhum traço pode entrar no meio.
       swapped = true;
-      viewer.hide(doc, found.map((f) => f.ref).filter((r): r is string => !!r));
+      viewer.hide(doc, refsOf(found));
       ink.rebase(found.map((f) => f.annotation));
       this.remoteVersion = pdf.modifiedTime;
       this.behind = false;
@@ -482,11 +538,16 @@ export class DocumentSession<Doc> implements OpenSession {
       while (!this.closed && activity.busy()) await sleep(50);
       await this.d.beforeSwap?.();
       const old = this.state.loaded;
-      if (this.closed || !old) return;
+      if (this.closed) {
+        // A aba fechou no meio: a folha foi pedida e não pode sumir.
+        if (sizes.length === old!.sizes.length + 1) await this.d.saver.saveSheet(this.target, id, nextRevision());
+        return;
+      }
+      if (!old) return;
       // O caderno mudou no Drive enquanto a folha era feita: tentar de novo já pega a versão certa.
       if (sizes.length !== old.sizes.length + 1) throw new Error('O caderno mudou agora mesmo.');
       swapped = true;
-      viewer.hide(doc, found.map((f) => f.ref).filter((r): r is string => !!r));
+      viewer.hide(doc, refsOf(found));
       this.target = { ...this.target, pageCount: sizes.length, sheets: [...(this.target.sheets ?? []), id] };
       this.savedRevision = -1;
       this.set({ loaded: { ...old, doc, sizes }, hiddenVersion: this.state.hiddenVersion + 1 });
@@ -511,6 +572,55 @@ export class DocumentSession<Doc> implements OpenSession {
 
   // ----- Fechar -----
 
+  /** Sai da tela sem fechar: o que foi escrito é gravado e os envios continuam sendo acompanhados. */
+  park() {
+    if (this.closed || this.parked) return;
+    void this.saveLocal();
+    this.parked = true;
+    this.parkedAt = Date.now();
+    clearTimeout(this.uploadTimer);
+    this.uploadTimer = undefined;
+    this.waitingSince = 0;
+    this.detach?.();
+    this.detach = undefined;
+    this.keptAtPark = this.d.store.getFileMeta(this.id).then(
+      (m) => m?.modifiedTime,
+      () => undefined,
+    );
+  }
+
+  /** Volta à tela. beforeSwap: o da tela nova. */
+  resume(beforeSwap?: () => Promise<void>) {
+    this.d = { ...this.d, beforeSwap };
+    if (this.closed || !this.parked) return;
+    this.parked = false;
+    this.detach = this.d.host?.attach(this);
+    void this.catchUp();
+  }
+
+  /** O que pode ter mudado enquanto ela estava fora da tela. */
+  private async catchUp() {
+    const { store, saver } = this.d;
+    try {
+      const [before, meta] = await Promise.all([this.keptAtPark, store.getFileMeta(this.id)]);
+      if (this.closed) return;
+      if (meta) void store.patchFileMeta(this.id, { lastOpened: Date.now() }).catch(() => undefined);
+      if (this.target && meta?.name) this.target = { ...this.target, name: meta.name };
+      // O aparelho recebeu uma versão nova (uma pasta guardada se renovou): vale mesmo sem internet.
+      if (meta && meta.modifiedTime !== before && meta.modifiedTime !== this.remoteVersion && !saver.isSending(this.id)) {
+        const { name = '', parentId, modifiedTime } = meta;
+        await this.ready;
+        await this.refresh({ id: this.id, name, parents: parentId ? [parentId] : [], modifiedTime, mimeType: PDF_MIME });
+      }
+      if (this.missed || Date.now() - this.parkedAt > STALE_MS) {
+        this.missed = false;
+        await this.refresh();
+      }
+    } catch (err) {
+      console.warn('Não deu para conferir a versão deste PDF', err);
+    }
+  }
+
   /** Fecha a sessão. Um envio já começado termina sozinho. */
   close() {
     if (this.closed) return;
@@ -518,6 +628,7 @@ export class DocumentSession<Doc> implements OpenSession {
     this.closed = true;
     clearTimeout(this.draftTimer);
     clearTimeout(this.uploadTimer);
+    this.detach?.();
     this.stops.forEach((fn) => fn());
     this.listeners.clear();
     if (this.state.loaded) this.d.viewer.destroy(this.state.loaded.doc);

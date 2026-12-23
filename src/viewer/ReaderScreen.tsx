@@ -30,7 +30,7 @@ import { GoToPage, ReaderFooter, ReaderTopBar } from './ReaderChrome';
 import { ShareSheet } from './ShareSheet';
 import { OpenOther, TabStrip } from './TabStrip';
 import { useAwake } from './useAwake';
-import { useDocumentSession } from './useDocumentSession';
+import { bank, useDocumentSession } from './useDocumentSession';
 import { usePageMarks } from './usePageMarks';
 import { MAX_ZOOM, MIN_ZOOM, usePinchZoom } from './usePinchZoom';
 import './viewer.css';
@@ -52,6 +52,11 @@ const VIEW_WAIT_MS = 4000;
 
 /** Páginas montadas (from..to), quais estão à vista (first..last) e para onde a leitura anda. */
 type Range = { from: number; to: number; first: number; last: number; forward: boolean };
+
+const rangeAt = (page: number): Range => ({ from: Math.max(0, page - 1), to: page + 1, first: page, last: page, forward: true });
+
+/** PDFs abertos que são cadernos. */
+const notebooks = new WeakSet<object>();
 
 const roleOf = (i: number, r: Range): PageRole => {
   if (i >= r.first && i <= r.last) return 0;
@@ -95,24 +100,34 @@ function scrollToView(el: HTMLElement, view: ViewState, layout: Layout, sizes: {
   el.scrollLeft = (view.offsetX ?? 0) * layout.contentW;
 }
 
+/** O painel de páginas continua como estava ao trocar de aba. */
+let thumbsLeftOpen = false;
+
 export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs, onSwitch, onCloseTab }: Props) {
   const { store } = services;
   const settings = useSettings();
   const narrow = useNarrow();
   const fingerDraw = settings.fingerDraws;
   const [menu, setMenu] = useState<Anchor | null>(null);
-  const [thumbsOpen, setThumbsOpen] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const [thumbsOpen, setThumbsOpen] = useState(thumbsLeftOpen);
+  useEffect(() => void (thumbsLeftOpen = thumbsOpen), [thumbsOpen]);
+  /** Aba que ficou aberta por trás: o lugar dela já é conhecido e ela aparece inteira de primeira. */
+  const [back] = useState(() => {
+    const open = bank.peek(entry.id)?.getState().loaded;
+    const view = open && store.knownView(entry.id);
+    return view ? { doc: open.doc, view: { ...view, page: clamp(view.page, 0, open.sizes.length - 1) } } : null;
+  });
+  const [zoom, setZoom] = useState(() => (back ? clamp(back.view.zoom, MIN_ZOOM, MAX_ZOOM) : 1));
   const [containerW, setContainerW] = useState(0);
-  const [range, setRange] = useState<Range>({ from: 0, to: 1, first: 0, last: 0, forward: true });
-  const [currentPage, setCurrentPage] = useState(0);
+  const [range, setRange] = useState<Range>(() => rangeAt(back?.view.page ?? 0));
+  const [currentPage, setCurrentPage] = useState(back?.view.page ?? 0);
   /** Tela cheia: só as páginas. */
   const [immersive, setImmersive] = useState(false);
   const [noteDone, setNoteDone] = useState(false);
   const [gotoOpen, setGotoOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
   /** É um caderno: dá para acrescentar folhas no fim. */
-  const [notebook, setNotebook] = useState(false);
+  const [notebook, setNotebook] = useState(() => !!back && notebooks.has(back.doc));
   const [adding, setAdding] = useState(false);
   const [addFailed, setAddFailed] = useState(false);
   const { marked, toggle: toggleMark } = usePageMarks(store, entry.id);
@@ -121,11 +136,11 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   /** Lugar de antes de um salto, enquanto o botão de voltar aparece. */
   const [jump, setJump] = useState<ViewState | null>(null);
   /** PDF cuja última posição já foi lida: antes disso, nada aparece (evita pular da página 1). */
-  const [positioned, setPositioned] = useState<unknown>(null);
+  const [positioned, setPositioned] = useState<unknown>(back?.doc ?? null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const furthest = useRef(0);
+  const furthest = useRef(back?.view.furthestPage ?? back?.view.page ?? 0);
   const pendingScroll = useRef<{ left: number; top: number } | null>(null);
   const afterZoom = useRef<(() => void) | null>(null);
   /** Altura da barra, que cobre o topo da área de rolagem. */
@@ -142,7 +157,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   const landOn = useRef<number | null>(null);
   const writeViewRef = useRef<() => Promise<void>>(async () => undefined);
 
-  const { loaded, loadError, status, hiddenVersion, readOnly, saveAndUpload, addSheet, copy } = useDocumentSession(entry.id, services, () => writeViewRef.current());
+  const { loaded, loadError, status, hiddenVersion, hiddenPages, readOnly, saveAndUpload, addSheet, copy } = useDocumentSession(entry.id, entry.size ?? 0, services, () => writeViewRef.current());
 
   // Tamanho disponível.
   useLayoutEffect(() => {
@@ -174,7 +189,11 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   useEffect(() => {
     let alive = true;
     void doc?.getMetadata().then(
-      ({ info }) => alive && setNotebook(asPaper((info as { Custom?: Map<string, unknown> }).Custom?.get(PAPER_KEY)) !== null),
+      ({ info }) => {
+        const is = asPaper((info as { Custom?: Map<string, unknown> }).Custom?.get(PAPER_KEY)) !== null;
+        if (is) notebooks.add(doc);
+        if (alive) setNotebook(is);
+      },
       () => undefined,
     );
     return () => {
@@ -230,9 +249,9 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   }, [layout, sizes, containerW]);
 
   // Última posição de leitura: busca antes de mostrar as páginas.
-  const restoreTo = useRef<ViewState | null>(null);
+  const restoreTo = useRef<ViewState | null>(back?.view ?? null);
   useEffect(() => {
-    if (!doc) return;
+    if (!doc || doc === back?.doc) return;
     let alive = true;
     const show = (saved?: ViewState) => {
       if (!alive) return;
@@ -244,6 +263,8 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
         furthest.current = Math.max(furthest.current, view.furthestPage ?? view.page);
         restoreTo.current = view;
         setZoom(clamp(view.zoom, MIN_ZOOM, MAX_ZOOM));
+        // Já monta as páginas certas, sem começar pelas primeiras.
+        setRange(rangeAt(clamp(view.page, 0, doc.numPages - 1)));
       }
       setPositioned(doc);
     };
@@ -254,7 +275,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
       alive = false;
       window.clearTimeout(late);
     };
-  }, [doc, entry.id, store]);
+  }, [doc, entry.id, store, back]);
 
   // Depois de cada mudança de zoom ou de tamanho: aplica a rolagem combinada.
   useLayoutEffect(() => {
@@ -438,7 +459,10 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   const goBack = () => onBack(leave());
   const goHome = () => onHome(leave());
   const switchTo = (tab: OpenTab) => onSwitch(tab, leave());
-  const closeTab = (id: string) => onCloseTab(id, id === entry.id ? leave() : undefined);
+  const closeTab = (id: string) => {
+    bank.forget(id);
+    onCloseTab(id, id === entry.id ? leave() : undefined);
+  };
   const here = tabs.find((t) => t.entry.id === entry.id);
   // A mão que escreve perto da borda também desliza: logo depois da caneta, não sai do PDF.
   useBackStep(() => activity.sinceWriting() > TAP_REST_MS && goBack());
@@ -527,11 +551,11 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
       {gotoOpen && <GoToPage count={pageCount} current={currentPage} onGo={goToPage} onCancel={() => setGotoOpen(false)} />}
 
       <div className="editor-body">
-        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} ink={loaded.ink} hiddenVersion={hiddenVersion} current={currentPage} marked={marked} onGo={goToPage} />}
+        {thumbsOpen && loaded && <PageThumbs doc={loaded.doc} sizes={loaded.sizes} ink={loaded.ink} hiddenVersion={hiddenVersion} hiddenPages={hiddenPages} current={currentPage} marked={marked} onGo={goToPage} />}
 
         <div className="desk">
           {loadError ? (
-            <div className="center-message">
+            <div className="center-message" data-failed="">
               <p>Não foi possível abrir este PDF.</p>
               <p className="muted">{loadError}</p>
             </div>
@@ -571,7 +595,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
                       left={alignToScreen(((layout.maxW + 2 * MARGIN - size.width) / 2) * layout.scale)}
                       ink={loaded.ink}
                       ctx={ctx}
-                      hiddenVersion={hiddenVersion}
+                      hiddenVersion={hiddenVersion * 2 + (hiddenPages.has(index) ? 1 : 0)}
                       role={roleOf(index, range)}
                       night={settings.nightPaper}
                       ribbon={!marked.includes(index) ? undefined : index === dropped ? 'drop' : 'still'}

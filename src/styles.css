@@ -807,6 +807,17 @@ input[type='range'] {
   pointer-events: none;
 }
 
+.opening-spinner {
+  position: fixed;
+  z-index: 21;
+  top: 45%;
+  left: calc(50% - 13px);
+  margin: 0;
+  border-color: rgb(0 0 0 / 0.14);
+  border-top-color: var(--link);
+  pointer-events: none;
+}
+
 .opening-cover.night {
   background: #1e252d;
 }

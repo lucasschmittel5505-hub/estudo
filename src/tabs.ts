@@ -1,6 +1,6 @@
 /**
- * PDFs abertos em abas. Só o da frente fica carregado; os outros são apenas o nome e o
- * lugar, para não pesar. As abas continuam lá ao voltar para a biblioteca e ao fechar o app.
+ * PDFs abertos em abas: o nome e o lugar de cada um. O da frente fica carregado, e os
+ * últimos usados também, enquanto couberem na memória (ver sync/sessionBank.ts). As abas continuam lá ao voltar para a biblioteca e ao fechar o app.
  */
 import type { OpenContext, PdfEntry } from './library/model';
 

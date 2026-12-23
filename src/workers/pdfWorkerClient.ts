@@ -44,6 +44,11 @@ function getWorker(): Worker {
   return worker;
 }
 
+/** Liga o worker antes de precisar dele. */
+export function warmWorker() {
+  getWorker();
+}
+
 type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
 
 async function call(req: NoId<WorkerRequest>): Promise<Extract<WorkerResponse, { ok: true }>> {

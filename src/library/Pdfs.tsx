@@ -1,26 +1,50 @@
 /** Os PDFs da biblioteca, em capas ou em lista. */
-import { useEffect, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useState, type CSSProperties } from 'react';
 
 import type { LibraryRepository } from '../repo/libraryRepository';
 import { threadOf } from '../settings/settings';
-import type { OfflineFileState } from '../sync/contracts';
+import type { ViewState } from '../storage/localStore';
+import type { OfflineFileState, OfflineLibrary } from '../sync/contracts';
 import { Icon } from '../ui/Icon';
 import { openCover } from '../ui/openCover';
 import { anchorOf, Menu, type Anchor, type MenuItem } from '../ui/Popover';
 import { DEVICE, fileState } from '../ui/useSync';
 import { bare, soft, when, type Item, type PdfEntry } from './model';
 import { NotebookCover } from './NotebookCover';
-import type { ShelfContext } from './shelf';
+import type { ShelfActions, ShelfContext } from './shelf';
 import { SPRIG } from './sprig';
 
 export function Pdfs({ shelf, items }: { shelf: ShelfContext; items: Item[] }) {
   if (!items.length) return null;
-  const list = shelf.settings.libraryView === 'list';
+  const { settings, kept } = shelf;
+  const list = settings.libraryView === 'list';
   return (
     <div className={list ? 'rows' : 'shelf'}>
-      {items.map((item) => (
-        <PdfItem key={item.entry.id} shelf={shelf} item={item} list={list} />
-      ))}
+      {items.map((item) => {
+        const { id, parentId } = item.entry;
+        return (
+          <PdfItem
+            key={id}
+            item={item}
+            list={list}
+            repo={shelf.repo}
+            offline={shelf.offline}
+            open={shelf.open}
+            toggleFavorite={shelf.toggleFavorite}
+            ask={shelf.ask}
+            view={shelf.views[id]}
+            fav={shelf.favoriteIds.has(id)}
+            waiting={shelf.pendingIds.has(id)}
+            state={fileState(id, kept)}
+            pinned={kept.pinnedFiles.has(id)}
+            byFolder={!!kept.folders[parentId]}
+            away={!shelf.canOpen(id)}
+            thread={threadOf(settings, parentId)}
+            night={settings.nightPaper}
+            barOnTop={settings.toolbarDock.startsWith('top')}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -35,43 +59,62 @@ export function Mark({ state }: { state: OfflineFileState }) {
   );
 }
 
-function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?: boolean }) {
+type ItemProps = Pick<ShelfActions, 'open' | 'toggleFavorite' | 'ask'> & {
+  item: Item;
+  list: boolean;
+  repo: LibraryRepository;
+  offline: OfflineLibrary;
+  view?: ViewState;
+  fav: boolean;
+  /** Há anotações dele esperando para ir ao Drive. */
+  waiting: boolean;
+  state: OfflineFileState;
+  pinned: boolean;
+  byFolder: boolean;
+  /** Não dá para abrir agora. */
+  away: boolean;
+  thread: string;
+  night: boolean;
+  barOnTop: boolean;
+};
+
+const equal = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+/** As listas são refeitas a cada desenho da biblioteca: vale o conteúdo, e não o objeto. */
+const same = ({ item, view, ...a }: ItemProps, { item: item2, view: view2, ...b }: ItemProps) =>
+  (Object.keys(a) as (keyof typeof a)[]).every((k) => a[k] === b[k]) && equal(item, item2) && equal(view, view2);
+
+const PdfItem = memo(function PdfItem({ item, list, repo, offline, open, toggleFavorite, ask, view, fav, waiting, state, pinned, byFolder, away, thread, night, barOnTop }: ItemProps) {
   const { entry } = item;
-  const { kept, offline } = shelf;
   const [menu, setMenu] = useState<Anchor | null>(null);
   const name = bare(entry.name);
-  const view = shelf.views[entry.id];
-  const fav = shelf.favoriteIds.has(entry.id);
-  const state = fileState(entry.id, kept);
 
   const meta =
     state === 'downloading'
       ? 'Baixando'
-      : shelf.pendingIds.has(entry.id)
+      : waiting
         ? 'Para enviar'
         : view?.pageCount
           ? `Página ${view.page + 1} de ${view.pageCount}`
           : `Alterado ${when(entry.modifiedTime)}`;
 
-  const items: (MenuItem | 'divider')[] = [{ label: fav ? 'Tirar dos favoritos' : 'Favoritar', icon: 'star', onSelect: () => shelf.toggleFavorite(item) }];
-  items.push({ label: 'Renomear', icon: 'pen', onSelect: () => shelf.ask({ kind: 'rename', target: { kind: 'pdf', id: entry.id, name }, parentId: entry.parentId }) });
-  const byFolder = !!kept.folders[entry.parentId];
-  if (kept.pinnedFiles.has(entry.id)) items.push({ label: `Não guardar no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFile(entry.id) });
+  const items: (MenuItem | 'divider')[] = [{ label: fav ? 'Tirar dos favoritos' : 'Favoritar', icon: 'star', onSelect: () => toggleFavorite(item) }];
+  items.push({ label: 'Renomear', icon: 'pen', onSelect: () => ask({ kind: 'rename', target: { kind: 'pdf', id: entry.id, name }, parentId: entry.parentId }) });
+  if (pinned) items.push({ label: `Não guardar no ${DEVICE}`, icon: 'close', onSelect: () => void offline.unpinFile(entry.id) });
   else if (byFolder) items.push({ label: 'Guardado com a pasta', icon: 'on-device', disabled: true, onSelect: () => undefined });
   else items.push({ label: `Guardar no ${DEVICE}`, icon: 'on-device', onSelect: () => void offline.pinFile({ id: entry.id, name: entry.name }) });
 
   return (
-    <div className={`${list ? 'pdf-row' : 'pdf-card'}${shelf.canOpen(entry.id) ? '' : ' away'}`}>
+    <div className={`${list ? 'pdf-row' : 'pdf-card'}${away ? ' away' : ''}`}>
       <button
         className="pdf-open"
         onClick={(e) => {
           // Primeiro abre; a animação é só um enfeite.
-          shelf.open(item);
-          if (shelf.canOpen(entry.id)) openCover(e.currentTarget.querySelector<HTMLElement>('.cover'), { night: shelf.settings.nightPaper && !entry.book, barOnTop: shelf.settings.toolbarDock.startsWith('top') });
+          open(item);
+          if (!away) openCover(e.currentTarget.querySelector<HTMLElement>('.cover'), { night: night && !entry.book, barOnTop });
         }}
       >
-        <span className="cover" style={{ '--thread': threadOf(shelf.settings, entry.parentId) } as CSSProperties}>
-          {entry.book ? <NotebookCover color={entry.book} title={name} /> : <Cover repo={shelf.repo} entry={entry} />}
+        <span className="cover" style={{ '--thread': thread } as CSSProperties}>
+          {entry.book ? <NotebookCover color={entry.book} title={name} /> : <Cover repo={repo} entry={entry} />}
           {!entry.book && !!view?.page && !!view.pageCount && <Ribbon at={view.page / (view.pageCount - 1)} />}
         </span>
         <span className="caption">
@@ -93,7 +136,7 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
       {menu && <Menu anchor={menu} onClose={() => setMenu(null)} items={items} label={`Opções de ${name}`} />}
     </div>
   );
-}
+}, same);
 
 /** Fita marcadora: desce pela capa conforme a leitura e encontra o fio da pasta no fim. */
 const Ribbon = ({ at }: { at: number }) => <span className="ribbon" style={{ height: `${Math.round(12 + 88 * Math.min(1, at))}%` }} />;
@@ -104,7 +147,7 @@ const Ribbon = ({ at }: { at: number }) => <span className="ribbon" style={{ hei
  */
 function Cover({ repo, entry }: { repo: LibraryRepository; entry: PdfEntry }) {
   const { id } = entry;
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState(() => repo.knownThumb(id));
   const [failed, setFailed] = useState<string | null>(null);
 
   useEffect(() => {

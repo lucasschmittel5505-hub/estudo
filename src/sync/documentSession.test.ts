@@ -517,3 +517,76 @@ it('trocar de aba antes de o PDF ser lido não o abre à toa na memória', async
   expect(load).not.toHaveBeenCalled();
   load.mockRestore();
 });
+
+describe('anotações já lidas ficam guardadas', () => {
+  let reads: number;
+  let hidden: { refs: string[]; onScreen: boolean }[];
+  const original = viewer.hide;
+  beforeEach(() => {
+    reads = 0;
+    hidden = [];
+    extract = async (b) => {
+      reads++;
+      return extractAnnotations(b);
+    };
+    viewer.hide = (_doc, refs) => void hidden.push({ refs, onScreen: !!sessions.at(-1)?.getState().loaded });
+  });
+  afterEach(() => void (viewer.hide = original));
+  const settled = () => new Promise((r) => setTimeout(r, 20));
+
+  it('reabrir a mesma versão não relê o PDF, e esconde as anotações antes de desenhar', async () => {
+    const a = makeInk(0);
+    await other([a]);
+    await opened();
+    await settled();
+    expect(reads).toBe(1);
+    restart();
+    const { s, ink } = await opened();
+    expect(reads).toBe(1);
+    expect(ids(...ink.all())).toEqual([a.id]);
+    expect(hidden.at(-1)).toMatchObject({ onScreen: false });
+    expect(hidden.at(-1)!.refs).toHaveLength(1);
+    expect(s.getState().hiddenPages.size).toBe(0);
+  });
+
+  it('continua juntando com o que falta enviar, e o que é escrito em seguida chega ao Drive', async () => {
+    const [a, b, c] = [makeInk(0), makeInk(1), makeInk(0)];
+    await other([a]);
+    const first = await opened();
+    await settled();
+    first.ink.add(b);
+    first.ink.remove([a.id]);
+    await first.s.saveLocal();
+    restart();
+    const { s, ink } = await opened();
+    expect(reads).toBe(1);
+    expect(ids(...ink.all())).toEqual([b.id]);
+    ink.add(c);
+    await s.upload();
+    expect(await inDrive()).toEqual(ids(b, c));
+  });
+
+  it('versão nova do arquivo é lida de novo', async () => {
+    const [a, b] = [makeInk(0), makeInk(1)];
+    await other([a]);
+    await opened();
+    await settled();
+    await other([b]);
+    restart();
+    const { s, ink } = await opened();
+    await s.refresh();
+    expect(ids(...ink.all())).toEqual(ids(a, b));
+    expect(reads).toBe(2);
+  });
+
+  it('PDF tirado do aparelho leva as anotações lidas junto', async () => {
+    await other([makeInk(0)]);
+    await opened();
+    await settled();
+    const meta = (await store.getFileMeta('pdf1'))!;
+    expect(await store.getRead('pdf1', meta.modifiedTime, meta.size)).toHaveLength(1);
+    expect(await store.getRead('pdf1', meta.modifiedTime, meta.size + 1)).toBeNull();
+    await store.deleteCached(['pdf1']);
+    expect(await store.getRead('pdf1', meta.modifiedTime, meta.size)).toBeNull();
+  });
+});

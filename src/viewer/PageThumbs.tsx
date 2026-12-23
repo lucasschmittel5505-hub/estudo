@@ -13,6 +13,8 @@ import { releaseCanvas, renderPage, type PageSize, type PDFDocumentProxy } from 
 import { enqueue, PRIORITY } from './renderQueue';
 
 const THUMB_W = 104;
+/** Miniaturas prontas de saída, de cada lado da página atual. */
+const AROUND = 8;
 /** As marcas novas entram na miniatura depois desta pausa. */
 const MARKS_MS = 700;
 
@@ -22,18 +24,36 @@ type Props = {
   ink: DocumentStore;
   /** Muda quando anotações do arquivo passam a ser desenhadas pelo app (e não pelo pdf.js). */
   hiddenVersion: number;
+  hiddenPages: ReadonlySet<number>;
   current: number;
   /** Páginas marcadas, em ordem. */
   marked: number[];
   onGo: (i: number) => void;
 };
 
-export function PageThumbs({ doc, sizes, ink, hiddenVersion, current, marked, onGo }: Props) {
+export function PageThumbs({ doc, sizes, ink, hiddenVersion, hiddenPages, current, marked, onGo }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const [wantMarked, setWantMarked] = useState(false);
   // Sem nenhuma marcada, volta a mostrar todas.
   const onlyMarked = wantMarked && marked.length > 0;
   const isMarked = new Set(marked);
+
+  // PDF longo: só ganha miniatura de verdade o que já passou perto da vista.
+  const [seen, setSeen] = useState<ReadonlySet<number>>(() => new Set(Array.from({ length: 2 * AROUND + 1 }, (_, k) => current - AROUND + k)));
+  const count = sizes.length;
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const fresh = entries.filter((e) => e.isIntersecting).map((e) => Number((e.target as HTMLElement).dataset.thumb));
+        if (fresh.length) setSeen((old) => (fresh.every((i) => old.has(i)) ? old : new Set([...old, ...fresh])));
+      },
+      { root: list, rootMargin: '600px 0px' },
+    );
+    for (const el of list.querySelectorAll('[data-thumb]')) io.observe(el);
+    return () => io.disconnect();
+  }, [count, onlyMarked]);
 
   // Mantém a página atual visível no painel.
   useEffect(() => {
@@ -68,7 +88,11 @@ export function PageThumbs({ doc, sizes, ink, hiddenVersion, current, marked, on
                 <Icon name="bookmark" size={20} fill />
               </span>
             )}
-            <Thumb doc={doc} index={i} size={s} ink={ink} hiddenVersion={hiddenVersion} />
+            {seen.has(i) ? (
+              <Thumb doc={doc} index={i} size={s} ink={ink} hiddenVersion={hiddenVersion * 2 + (hiddenPages.has(i) ? 1 : 0)} />
+            ) : (
+              <span className="thumb-canvas" style={{ width: THUMB_W, height: (s.height / s.width) * THUMB_W }} />
+            )}
             <span className="thumb-num">{i + 1}</span>
           </button>
         ))}

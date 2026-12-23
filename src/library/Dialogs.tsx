@@ -22,15 +22,16 @@ export function manageMessage(err: unknown): string {
 
 type NameProps = {
   title: string;
-  /** Texto do botão. */
+  /** Texto do botão, e enquanto ele trabalha. */
   action: string;
+  working: string;
   start?: string;
   note?: string;
   onSave: (name: string) => Promise<void>;
   onClose: () => void;
 };
 
-export function NameSheet({ title, action, start = '', note, onSave, onClose }: NameProps) {
+export function NameSheet({ title, action, working, start = '', note, onSave, onClose }: NameProps) {
   const [name, setName] = useState(start);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +61,7 @@ export function NameSheet({ title, action, start = '', note, onSave, onClose }: 
       }
       right={
         <button className="text-button" type="submit" form="name-form" disabled={!clean || busy}>
-          {action}
+          {busy ? working : action}
         </button>
       }
     >
