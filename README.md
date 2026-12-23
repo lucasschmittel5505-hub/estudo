@@ -10,7 +10,9 @@ Cada publicação durante os testes sobe o final (`1.0.0-beta.2`, `beta.3`...); 
 
 - Ler: rolagem contínua, pinça, tela cheia com um toque do dedo, última posição lembrada.
 - Escrever, grifar (por palavra) e apagar com o Apple Pencil; segurar a caneta endireita a linha.
-- Funcionar sem internet: todo PDF aberto fica no aparelho, e dá para marcar pastas e PDFs com "Manter no iPad".
+- Ler no escuro com o papel noturno, que muda só a tela.
+- Criar cadernos (PDFs comuns, com capa e papel à escolha) e acrescentar folhas; marcar páginas; compartilhar uma cópia.
+- Funcionar sem internet: todo PDF aberto fica no aparelho, e dá para guardar pastas e PDFs inteiros com "Guardar no iPad".
 - Sincronizar sozinho com o Drive quando há internet e o app está aberto, juntando mudanças de outros aparelhos.
 
 Visual: ver `docs/identidade.md`.
@@ -33,7 +35,8 @@ Visual: ver `docs/identidade.md`.
 | `src/annotations` | Modelo dos traços e gravação no PDF (pdf-lib) |
 | `src/sync` | Salvamento local e envio ao Drive |
 | `src/viewer` | Leitor (pdf.js), páginas e caneta |
-| `src/library` | Biblioteca e escolha de pastas |
+| `src/library` | Biblioteca, capas e escolha de pastas |
+| `src/notebook` | Cadernos: papéis, capa e folhas novas |
 
 ## Comandos
 

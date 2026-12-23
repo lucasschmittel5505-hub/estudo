@@ -39,7 +39,7 @@ export const bare = (name: string) => name.replace(/\.pdf$/i, '');
  * do fim das palavras compridas ("gastroentero-logia"), e não na última letra.
  */
 export const soft = (name: string) =>
-  name.replace(/([_.])(?=\S)/g, '$1\u200b').replace(/(\p{L}{7,})(logia|grafia|terapia|scopia|patia|tomia)/giu, '$1\u00ad$2');
+  name.replace(/([_.])(?=\S)/g, '$1\u200b').replace(/(\p{L}{10,})(logia|grafia|terapia|scopia|patia|tomia)/giu, '$1\u00ad$2');
 export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 export const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
 
