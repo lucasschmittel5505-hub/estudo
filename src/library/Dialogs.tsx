@@ -8,6 +8,7 @@ import { Icon } from '../ui/Icon';
 import { Sheet } from '../ui/Sheet';
 import { FolderArt } from './Folders';
 import type { Crumb } from './model';
+import { plantOf, plantPath, PLANTS } from './plants';
 
 /** Por que uma mudança no Drive não aconteceu. */
 export function manageMessage(err: unknown): string {
@@ -96,9 +97,10 @@ const ICONS: [string, string][] = [
   ['flask', 'Frasco'], ['baby', 'Bebê'], ['people', 'Pessoas'], ['book', 'Livro'], ['clipboard', 'Prancheta'], ['star', 'Estrela'],
 ];
 
-/** Cor e ícone, com a pasta em cima mudando na hora. onPaint leva a cor ao Drive ao fechar. */
+/** Cor, planta e ícone, com a pasta em cima mudando na hora. onPaint leva a cor ao Drive ao fechar. */
 export function StyleSheet({ folder, onPaint, onClose }: { folder: Crumb; onPaint: (color: string) => void; onClose: () => void }) {
-  const { folderColors, folderIcons } = useSettings();
+  const { folderColors, folderIcons, folderPlants } = useSettings();
+  const plant = plantOf(folderPlants, folder);
   const color = folderColors[folder.id] ?? FOLDER_COLOR;
   const icon = folderIcons[folder.id];
   const [before] = useState(color);
@@ -120,7 +122,7 @@ export function StyleSheet({ folder, onPaint, onClose }: { folder: Crumb; onPain
       }
     >
       <div className="style-preview">
-        <FolderArt color={color} icon={icon} />
+        <FolderArt color={color} icon={icon} plant={plant} />
       </div>
       <div className="style-colors" role="group" aria-label="Cor da pasta">
         {[[FOLDER_COLOR, 'Verde do Acanto'], ...FOLDER_PALETTE].map(([c, name]) => (
@@ -134,6 +136,16 @@ export function StyleSheet({ folder, onPaint, onClose }: { folder: Crumb; onPain
           />
         ))}
       </div>
+      <div className="style-plants" role="group" aria-label="Planta da pasta">
+        {PLANTS.map(({ id, name }) => (
+          <button key={id} className="style-plant" onClick={() => updateSettings((s) => ({ folderPlants: { ...s.folderPlants, [folder.id]: id } }))} aria-pressed={plant === id}>
+            <svg viewBox="55 26 64 60" aria-hidden="true">
+              <path d={plantPath(id)} />
+            </svg>
+            {name}
+          </button>
+        ))}
+      </div>
       <div className="style-icons" role="group" aria-label="Ícone da pasta">
         {ICONS.map(([id, name]) => (
           <button key={id} className="style-icon" onClick={() => setIcon(icon === id ? undefined : id)} aria-label={name} aria-pressed={icon === id}>
@@ -141,7 +153,7 @@ export function StyleSheet({ folder, onPaint, onClose }: { folder: Crumb; onPain
           </button>
         ))}
       </div>
-      <p className="muted style-note">A cor muda também no Google Drive. O ícone aparece só aqui; toque de novo nele para tirar.</p>
+      <p className="muted style-note">A cor muda também no Google Drive. A planta e o ícone aparecem só aqui; toque de novo no ícone para tirar.</p>
     </Sheet>
   );
 }

@@ -25,5 +25,7 @@ describe('nomes', () => {
 
   it('nome com sublinhado pode mudar de linha entre as palavras', () => {
     expect(soft('a_b.c d_')).toBe('a_\u200bb.\u200bc d_');
+    // Palavra comprida quebra com hífen antes do fim, e não na última letra.
+    expect(soft('Gastroenterologia e Cardiologia')).toBe('Gastroentero\u00adlogia e Cardiologia');
   });
 });

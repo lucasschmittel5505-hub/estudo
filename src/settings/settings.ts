@@ -42,6 +42,8 @@ export type Settings = {
   folderColors: Record<string, string>;
   /** Ícone escolhido para cada pasta (só no app). */
   folderIcons: Record<string, string>;
+  /** Planta gravada em cada pasta, quando não é a que combina com o nome (só no app). */
+  folderPlants: Record<string, string>;
   /** Barra lateral aberta com o iPad deitado e em pé. */
   sidebar: { wide: boolean; tall: boolean };
   /** Página escura na leitura, só na tela. */
@@ -88,6 +90,7 @@ const DEFAULTS: Settings = {
   toolbarDock: 'top',
   folderColors: {},
   folderIcons: {},
+  folderPlants: {},
   sidebar: { wide: true, tall: false },
   nightPaper: false,
   libraryView: 'grid',

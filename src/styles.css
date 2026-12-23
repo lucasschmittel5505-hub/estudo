@@ -1048,6 +1048,7 @@ input[type='range'] {
 
 .name-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 14px 0 4px;
 }
@@ -1071,6 +1072,39 @@ input[type='range'] {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
+}
+
+/* Quatro por linha, com o nome: ninguém precisa conhecer as plantas. */
+.style-plants {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  max-width: 360px;
+  margin: 14px auto 0;
+}
+
+.style-plant {
+  width: 84px;
+  padding: 6px 4px 8px;
+  text-align: center;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.style-plant svg {
+  display: block;
+  width: 60px;
+  height: 52px;
+  margin: 0 auto 2px;
+  fill: currentColor;
+}
+
+.style-plant[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .style-icons {
@@ -1111,6 +1145,7 @@ input[type='range'] {
 
 .notebook-fields {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   gap: 8px;
   min-width: 0;

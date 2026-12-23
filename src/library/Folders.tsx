@@ -10,17 +10,17 @@ import { fillLists, useListsVersion, listOf } from './lists';
 import { countOf, last, soft, type Crumb } from './model';
 import { FolderMark } from './Keep';
 import type { ShelfContext } from './shelf';
-import { SPRIG } from './sprig';
+import { plantOf, plantPath, type Plant } from './plants';
 
-/** Pasta de pano tingido, com o raminho gravado no canto e o ícone escolhido. */
-export function FolderArt({ color = FOLDER_COLOR, icon, empty }: { color?: string; icon?: string; empty?: boolean }) {
+/** Pasta de pano tingido, com a planta da matéria gravada no canto e o ícone escolhido. */
+export function FolderArt({ color = FOLDER_COLOR, icon, plant, empty }: { color?: string; icon?: string; plant: Plant; empty?: boolean }) {
   return (
     <span className="folder-art" style={{ color }}>
       <svg viewBox="2 3 116 82" aria-hidden="true">
         <path className="folder-back" d="M2 10a7 7 0 017-7h29a7 7 0 015 2l7 7h61a7 7 0 017 7v40H2z" />
         {!empty && <path className="folder-paper" d="M9 18h102v30H9z" />}
         <path fill="currentColor" d="M2 31a7 7 0 017-7h102a7 7 0 017 7v47a7 7 0 01-7 7H9a7 7 0 01-7-7z" />
-        <path className="folder-sprig" d={SPRIG} />
+        <path className="folder-sprig" d={plantPath(plant)} />
       </svg>
       {icon && (
         <span className="folder-icon">
@@ -49,7 +49,7 @@ export function FolderMenu({ shelf, trail, anchor, onClose, more = [] }: FolderM
   const here = last(trail);
   const items: Items = [
     { label: 'Renomear', icon: 'pen', onSelect: () => ask({ kind: 'rename', target: { kind: 'folder', ...here }, parentId: trail[trail.length - 2]?.id }) },
-    { label: 'Cor e ícone', icon: 'palette', onSelect: () => ask({ kind: 'style', folder: here }) },
+    { label: 'Aparência', icon: 'palette', onSelect: () => ask({ kind: 'style', folder: here }) },
     // Com "more", é o menu do cabeçalho, que já tem o botão "Novo" ao lado.
     ...(more.length ? [] : [
           { label: 'Novo caderno aqui dentro', icon: 'notebook', onSelect: () => ask({ kind: 'notebook', parent: trail }) },
@@ -91,11 +91,11 @@ function Folder({ shelf, trail, list, onOpen, onMenu }: FolderProps) {
   const { id, name } = last(trail);
   const hold = useHold((el) => onMenu(anchorOf(el)));
   const inside = listOf(id);
-  const { folderColors, folderIcons } = shelf.settings;
+  const { folderColors, folderIcons, folderPlants } = shelf.settings;
   return (
     <li className={list ? 'folder-row' : 'folder-tile'}>
       <button className="folder-open" {...hold} onClick={() => onOpen(trail)}>
-        <FolderArt color={folderColors[id]} icon={folderIcons[id]} empty={inside?.length === 0} />
+        <FolderArt color={folderColors[id]} icon={folderIcons[id]} plant={plantOf(folderPlants, { id, name })} empty={inside?.length === 0} />
         <span className="folder-text">
           <span className="folder-name">{soft(name)}</span>
           <span className="folder-count">
