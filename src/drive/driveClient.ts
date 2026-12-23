@@ -1,8 +1,8 @@
 /**
  * Acesso ao Google Drive.
  *
- * Regra fixa do projeto: esta interface NÃO tem operação de apagar. O app só lê,
- * atualiza o conteúdo de PDFs já existentes e cria arquivos novos (cópias de conflito).
+ * Regra fixa do projeto: esta interface NÃO tem operação de apagar nem de mover. O app só
+ * lê, atualiza o conteúdo de PDFs, cria arquivos e pastas e muda o nome e a cor deles.
  */
 import { AuthError } from '../auth/googleAuth';
 
@@ -33,6 +33,9 @@ export interface DriveClient {
   updateContent(fileId: string, bytes: Uint8Array): Promise<DriveFile>;
   /** Cria um PDF novo, marcado como criado pelo app. */
   createFile(name: string, parentId: string, bytes: Uint8Array): Promise<DriveFile>;
+  createFolder(name: string, parentId: string): Promise<DriveFile>;
+  /** Muda só o nome ou a cor da pasta (o Drive usa a cor mais próxima da paleta dele). */
+  updateLabel(fileId: string, label: { name?: string; folderColorRgb?: string }): Promise<DriveFile>;
   /** Ids das versões guardadas pelo Drive, da mais antiga à mais nova. */
   listRevisions(fileId: string): Promise<string[]>;
   downloadRevision(fileId: string, revisionId: string): Promise<Uint8Array>;
@@ -148,6 +151,20 @@ export class HttpDriveClient implements DriveClient {
     );
     const params = new URLSearchParams({ uploadType: 'multipart', fields: FIELDS, supportsAllDrives: 'true' });
     const res = await this.request(`${UPLOAD}/files?${params}`, { method: 'POST', body }, TRANSFER_TIMEOUT_MS);
+    return (await res.json()) as DriveFile;
+  }
+
+  createFolder(name: string, parentId: string): Promise<DriveFile> {
+    return this.sendJson('POST', '/files', { name, parents: [parentId], mimeType: FOLDER_MIME, appProperties: APP_PROPERTY });
+  }
+
+  updateLabel(fileId: string, { name, folderColorRgb }: { name?: string; folderColorRgb?: string }): Promise<DriveFile> {
+    return this.sendJson('PATCH', `/files/${encodeURIComponent(fileId)}`, { name, folderColorRgb });
+  }
+
+  private async sendJson(method: string, path: string, body: object): Promise<DriveFile> {
+    const params = new URLSearchParams({ fields: FIELDS, supportsAllDrives: 'true' });
+    const res = await this.request(`${API}${path}?${params}`, { method, headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify(body) });
     return (await res.json()) as DriveFile;
   }
 

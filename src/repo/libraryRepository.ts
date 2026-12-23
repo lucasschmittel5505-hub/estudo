@@ -9,6 +9,13 @@ import type { LocalStore, PendingSave, RootFolder } from '../storage/localStore'
 import { TrashedError } from '../sync/errors';
 import { OutOfScopeError, ScopeGuard } from './scopeGuard';
 
+export class SameNameError extends Error {
+  constructor() {
+    super('Já existe uma pasta com esse nome aqui. Escolha outro.');
+    this.name = 'SameNameError';
+  }
+}
+
 export type LibraryEntry =
   | { kind: 'folder'; id: string; name: string }
   | { kind: 'pdf'; id: string; name: string; parentId: string; modifiedTime: string; size?: number; thumbnailLink?: string };
@@ -72,6 +79,49 @@ export class LibraryRepository {
     const entries = files.map((f) => toEntry(f, folderId));
     await this.store.putList(folderId, entries).catch(() => undefined);
     return entries;
+  }
+
+  /** Só mexe numa pasta escolhida ou no que está dentro dela. */
+  private async assertManageable(id: string): Promise<void> {
+    const roots = await this.store.getRoots();
+    if (!roots.some((r) => r.id === id)) await this.guard.assertInside(id);
+  }
+
+  /** Cria uma pasta no Drive, dentro de uma das escolhidas. */
+  async createFolder(name: string, parentId: string): Promise<{ id: string; name: string }> {
+    await this.assertManageable(parentId);
+    await this.assertFree(name, parentId);
+    const made = await this.drive.createFolder(name, parentId);
+    this.guard.remember(made.id, made.parents ?? [parentId]);
+    await this.list(parentId).catch(() => undefined);
+    return { id: made.id, name: made.name };
+  }
+
+  /** Troca o nome no Drive e em tudo o que o aparelho guarda. PDFs continuam terminando em ".pdf". */
+  async rename(entry: { kind: 'folder' | 'pdf'; id: string }, wanted: string): Promise<string> {
+    await this.assertManageable(entry.id);
+    const now = await this.drive.getFile(entry.id);
+    const name = entry.kind === 'pdf' && !/\.pdf$/i.test(wanted) ? `${wanted}.pdf` : wanted;
+    if (name !== now.name) {
+      const parent = now.parents?.[0];
+      if (entry.kind === 'folder' && parent) await this.assertFree(name, parent, entry.id);
+      await this.drive.updateLabel(entry.id, { name });
+    }
+    await this.store.renameEverywhere(entry.id, name);
+    return name;
+  }
+
+  /** O Drive aceita pastas com nomes iguais, mas aqui elas ficariam sem como distinguir. */
+  private async assertFree(name: string, parentId: string, except?: string): Promise<void> {
+    const same = (s: string) => s.trim().toLocaleLowerCase('pt-BR');
+    const there = await this.drive.listChildren(parentId, { foldersOnly: true });
+    if (there.some((f) => f.id !== except && same(f.name) === same(name))) throw new SameNameError();
+  }
+
+  /** Cor da pasta também no Drive. */
+  async paintFolder(id: string, color: string): Promise<void> {
+    await this.assertManageable(id);
+    await this.drive.updateLabel(id, { folderColorRgb: color });
   }
 
   /** O que a pasta tinha da última vez (sem internet). null = nunca foi vista neste aparelho. */

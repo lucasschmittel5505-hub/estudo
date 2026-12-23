@@ -1,7 +1,7 @@
 /**
  * O ícone do Acanto, sem dependências: uma inicial como as da Kelmscott Press, com o
  * ramo nascendo embaixo e se enrolando por trás da letra.
- *   node scripts/make-icons.mjs   gera public/icons/acanto-*.png e src/ui/acanto.svg
+ *   node scripts/make-icons.mjs   gera public/icons/acanto-*.png, src/ui/acanto.svg e src/library/sprig.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
@@ -138,6 +138,19 @@ function vine(simple) {
   );
   polys.push(dot(root.x, root.y, thick * 0.75));
   return polys;
+}
+
+/** Raminho do canto das pastas, num quadro de 120 × 90: nasce embaixo à direita e se enrola. */
+function sprig() {
+  const polys = [];
+  const line = scroll({ x: 119, y: 66, a: deg(158), len: 74, curve: (t) => 0.012 + t ** 2 * 0.11 });
+  polys.push(ribbon(line, (t) => 2 * (1 - 0.5 * t)));
+  for (const [t, s, len] of [[0.05, 1, 15], [0.14, -1, 15], [0.27, 1, 16], [0.36, -1, 14], [0.5, 1, 14], [0.58, -1, 12], [0.74, -1, 11]]) {
+    const [x, y, a] = line[Math.round(t * (line.length - 1))];
+    polys.push(...leaf({ x, y, a: a + s * deg(s > 0 ? 44 : 38), len, w: len * 0.5, bend: s * 0.2, gap: 1 }, 7));
+  }
+  const [ex, ey] = line[line.length - 1];
+  return [...polys, dot(ex, ey, 1.7)];
 }
 
 function letter(size, cx, top) {
@@ -283,3 +296,5 @@ save('192', 192);
 save('512', 512);
 save('recorte-512', 512, { zoom: 0.84 });
 writeFileSync('src/ui/acanto.svg', svg());
+const sprigPath = sprig().map((p) => `M${p.map(([x, y]) => `${+x.toFixed(1)} ${+y.toFixed(1)}`).join('L')}Z`).join('');
+writeFileSync('src/library/sprig.ts', `/** Raminho das pastas. Gerado por scripts/make-icons.mjs. */\nexport const SPRIG =\n  '${sprigPath}';\n`);

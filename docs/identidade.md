@@ -2,9 +2,13 @@
 
 O nome vem da folha de acanto, o ornamento mais conhecido de William Morris. A referência são os livros da Kelmscott Press (1891): uma inicial ornamentada e o texto limpo.
 
-- **Um só ornamento:** a inicial "A" com o ramo. Aparece no ícone, na tela de entrada e na biblioteca vazia. Na biblioteca em uso e no leitor não há ornamento.
-- **Desenho próprio:** `scripts/make-icons.mjs` gera os ícones e `src/ui/acanto.svg`. O iPad só troca o ícone ao reinstalar o app: se ele mudar, mude também o nome dos arquivos.
-- **Biblioteca** é uma superfície só: cada pasta escolhida é uma região com as subpastas já à vista, sem coluna lateral nem cartões. Recentes e Favoritos são botões no topo. Cada pasta pode ter uma cor, só no desenho dela. **Capas** são a primeira página do PDF, ou uma folha de rosto com o título.
+- **Um só ornamento:** o ramo de folhas. Com a inicial "A", está no ícone, na entrada, na biblioteca vazia e no alto da barra lateral; sozinho, gravado no canto de cada pasta e na folha que faz as vezes de capa. No leitor não há ornamento.
+- **Desenho próprio:** `scripts/make-icons.mjs` gera os ícones, `src/ui/acanto.svg` e `src/library/sprig.ts`. O iPad só troca o ícone ao reinstalar o app: se ele mudar, mude também o nome dos arquivos.
+- **Barra lateral:** Início, Recentes, Favoritos, as pastas e Ajustes. Aberta com o iPad deitado e fechada em pé; cada posição lembra a escolha. No iPhone abre por cima. Usa o mesmo papel do resto e só uma linha a separa, por causa do topo do iPad.
+- **Pastas:** desenho de pano tingido, com cor e ícone à escolha. A cor vai também para o Google Drive (que usa a mais próxima da paleta dele); o ícone fica só no app. São o único ponto de cor forte da biblioteca: botões e textos em volta ficam quietos.
+- **Início:** com uma pasta só no app, ela é o próprio início, com as subpastas e os PDFs soltos à vista. Com várias, cada uma é uma região.
+- **Mudanças no Drive:** criar pasta, renomear pasta ou PDF e mudar a cor, só dentro das pastas escolhidas e com internet na hora. Mover e apagar não existem no app.
+- **Capas** são a primeira página do PDF.
 - **Abas**: na própria faixa do topo, sem segunda barra, com o botão de Início antes e o "+" logo depois. A da frente é uma folha; as outras, só o nome. No iPhone, um PDF só aparece como título. Só o PDF da frente ocupa memória.
 
 O nome antigo (Margem) continua nas chaves internas (`margem.settings.v2`) e em anotações já gravadas. Não troque: as preferências se perderiam.
@@ -23,7 +27,7 @@ O papel está em três lugares: `--bg` em `src/styles.css`, `#topo` e `theme-col
 
 ## Letras
 
-Goudy Bookletter 1911 (licença OFL, 26 KB, em `src/ui/fonts`) no nome, nos títulos e nas pastas principais. O resto usa a letra do sistema.
+Goudy Bookletter 1911 (licença OFL, 26 KB, em `src/ui/fonts`) no nome, nos títulos e nos nomes das pastas. O resto usa a letra do sistema.
 
 ## Regras
 

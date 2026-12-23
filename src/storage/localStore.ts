@@ -37,9 +37,6 @@ export type FileRef = {
   path?: string[];
 };
 
-/** Cor e ícone escolhidos para uma pasta (só no app). */
-export type FolderStyle = { color: string; icon: string };
-
 /** Dados de um PDF guardado no aparelho, separados dos bytes (que são pesados). */
 export type FileMeta = {
   fileId: string;
@@ -411,7 +408,7 @@ export class LocalStore {
     await this.run((db) => db.put('thumbs', thumb));
   }
 
-  // ----- Biblioteca: recentes, favoritos, estilos das pastas -----
+  // ----- Biblioteca: recentes e favoritos -----
 
   async getRecents(): Promise<FileRef[]> {
     return ((await this.run((db) => db.get('kv', 'recents'))) as FileRef[] | undefined) ?? [];
@@ -441,14 +438,32 @@ export class LocalStore {
     return !exists;
   }
 
-  async getFolderStyles(): Promise<Record<string, FolderStyle>> {
-    return ((await this.run((db) => db.get('kv', 'folderStyles'))) as Record<string, FolderStyle> | undefined) ?? {};
-  }
-
-  async setFolderStyle(folderId: string, style: FolderStyle): Promise<void> {
-    const all = await this.getFolderStyles();
-    all[folderId] = style;
-    await this.run((db) => db.put('kv', all, 'folderStyles'));
+  /** Uma pasta ou PDF mudou de nome: troca em tudo o que está guardado, de uma vez só. */
+  async renameEverywhere(id: string, name: string): Promise<void> {
+    const swap = <T extends { id: string }>(list: T[] | undefined) => list?.map((e) => (e.id === id ? { ...e, name } : e));
+    await this.run(async (db) => {
+      const tx = db.transaction(['kv', 'lists', 'parents', 'fileMeta', 'pending'], 'readwrite');
+      const kv = tx.objectStore('kv');
+      const lists = tx.objectStore('lists');
+      const work = async () => {
+        const roots = swap((await kv.get('roots')) as RootFolder[] | undefined);
+        if (roots) await kv.put(roots, 'roots');
+        for (const key of ['recents', 'favorites']) {
+          const list = swap((await kv.get(key)) as FileRef[] | undefined);
+          // O caminho começa na pasta escolhida.
+          if (list) await kv.put(list.map((f) => (f.rootId === id && f.path?.length ? { ...f, path: [name, ...f.path.slice(1)] } : f)), key);
+        }
+        for (const parent of ((await tx.objectStore('parents').get(id)) as string[] | undefined) ?? []) {
+          const list = swap((await lists.get(parent)) as { id: string }[] | undefined);
+          if (list) await lists.put(list, parent);
+        }
+        for (const store of ['fileMeta', 'pending'] as const) {
+          const old = (await tx.objectStore(store).get(id)) as object | undefined;
+          if (old) await tx.objectStore(store).put({ ...old, name });
+        }
+      };
+      await Promise.all([work(), tx.done]);
+    });
   }
 
   async getAllViews(): Promise<Record<string, ViewState>> {

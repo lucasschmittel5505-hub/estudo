@@ -1,7 +1,7 @@
 /** Abas dos PDFs abertos e o botão que abre outro ao lado. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { bare, byName, toItem } from '../library/LibraryScreen';
+import { bare, byName, toItem } from '../library/model';
 import type { Services } from '../services';
 import { tabNames, type OpenTab } from '../tabs';
 import { Icon } from '../ui/Icon';

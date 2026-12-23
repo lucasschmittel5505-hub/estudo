@@ -2,12 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
 import { useBackStep } from './backGesture';
 import { handleRedirect, hasLoggedInBefore, isConfigured, logout } from './auth/googleAuth';
-import { LibraryScreen, placeBack, type OpenContext, type PdfEntry, type Place } from './library/LibraryScreen';
+import { LibraryScreen } from './library/LibraryScreen';
+import { placeBack, renameInPlace, type OpenContext, type PdfEntry, type Place } from './library/model';
 import { createServices, type Services } from './services';
 import { noteWhere, rememberOnHide, takeWhere } from './sync/resume';
 import { LogoutSheet } from './ui/LogoutSheet';
 import { LoginScreen, SetupScreen } from './ui/Welcome';
-import { addTab, closeTab, keepInRoots, loadTabs, saveTabs, type OpenTab } from './tabs';
+import { addTab, closeTab, keepInRoots, loadTabs, renameTab, saveTabs, type OpenTab } from './tabs';
 import { useIdleChores } from './useIdleChores';
 
 // O leitor (pdf.js e pdf-lib) só carrega quando um PDF é aberto: a biblioteca abre mais rápido.
@@ -177,6 +178,10 @@ export default function App() {
         place={place}
         onPlace={setPlace}
         onOpen={open}
+        onRenamed={(id, name) => {
+          setTabs((old) => renameTab(old, id, name));
+          setPlace((old) => renameInPlace(old, id, name));
+        }}
         onSettings={() => setSettingsOpen(true)}
         onLogout={leave}
         refreshKey={refreshKey}

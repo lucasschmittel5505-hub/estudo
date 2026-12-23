@@ -115,6 +115,24 @@ export class FakeDrive implements DriveClient {
     return { ...this.addPdf(`novo-${this.nextId++}`, name, parentId, bytes.slice()) };
   }
 
+  async createFolder(name: string, parentId: string) {
+    await this.call('createFolder', name);
+    const id = `pasta-${this.nextId++}`;
+    this.addFolder(id, name, parentId);
+    return { ...this.get(id).meta };
+  }
+
+  /** Cor de cada pasta, como o Drive guardaria. */
+  colors = new Map<string, string>();
+
+  async updateLabel(id: string, { name, folderColorRgb }: { name?: string; folderColorRgb?: string }) {
+    await this.call('label', id);
+    const e = this.get(id);
+    if (name) e.meta = { ...e.meta, name, modifiedTime: this.tick() };
+    if (folderColorRgb) this.colors.set(id, folderColorRgb);
+    return { ...e.meta };
+  }
+
   async listRevisions(id: string) {
     await this.call('revisions', id);
     return this.get(id).revisions.map((r) => r.id);

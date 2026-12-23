@@ -27,7 +27,7 @@ Visual: ver `docs/identidade.md`.
 | Pasta | O que faz |
 | --- | --- |
 | `src/auth` | Login com o Google por redirecionamento |
-| `src/drive` | Chamadas à API do Drive (sem apagar) |
+| `src/drive` | Chamadas à API do Drive (sem apagar nem mover) |
 | `src/repo` | Camada de repositório: biblioteca e trava de pastas |
 | `src/storage` | Armazenamento no aparelho (IndexedDB) |
 | `src/annotations` | Modelo dos traços e gravação no PDF (pdf-lib) |

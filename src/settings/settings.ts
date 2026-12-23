@@ -40,6 +40,10 @@ export type Settings = {
   toolbarDock: Dock;
   /** Cor escolhida para cada pasta. */
   folderColors: Record<string, string>;
+  /** Ícone escolhido para cada pasta (só no app). */
+  folderIcons: Record<string, string>;
+  /** Barra lateral aberta com o iPad deitado e em pé. */
+  sidebar: { wide: boolean; tall: boolean };
   libraryView: 'grid' | 'list';
   librarySort: 'opened' | 'name' | 'modified';
 };
@@ -50,11 +54,16 @@ export const PALETTE = [
   '#f2700c', '#8b3fd9', '#d6246e', '#7a4a1f',
 ];
 
-/** Cores das pastas: legíveis no claro e no escuro. */
+/** Cores das pastas, como as de tinturaria: combinam com o verde e o ícone claro se lê em todas. */
 export const FOLDER_PALETTE: [string, string][] = [
-  ['#c4544a', 'Vermelho'], ['#cb7430', 'Laranja'], ['#ac8720', 'Ocre'], ['#4a9560', 'Verde'],
-  ['#358d96', 'Turquesa'], ['#4a7ec6', 'Azul'], ['#8b69b9', 'Roxo'], ['#bb5b89', 'Rosa'],
+  ['#a94a48', 'Vermelho'], ['#b5642f', 'Laranja'], ['#97791f', 'Ocre'], ['#4d7f45', 'Verde'],
+  ['#2f7f85', 'Turquesa'], ['#3f6ea6', 'Azul'], ['#79599e', 'Roxo'], ['#a34f78', 'Rosa'],
 ];
+/** Pasta sem cor escolhida: o verde do app. */
+export const FOLDER_COLOR = '#3b6d57';
+/** Cores da primeira versão, na mesma ordem. */
+const OLD_FOLDER_COLORS = ['#c4544a', '#cb7430', '#ac8720', '#4a9560', '#358d96', '#4a7ec6', '#8b69b9', '#bb5b89'];
+const newColor = (c: string) => FOLDER_PALETTE[OLD_FOLDER_COLORS.indexOf(c)]?.[0] ?? c;
 
 export const HIGHLIGHTER_PALETTE = ['#ffe14d', '#8ff08f', '#8fd0ff', '#ff9fd2', '#ffb35c', '#c9a6ff'];
 
@@ -74,6 +83,8 @@ const DEFAULTS: Settings = {
   customColors: [],
   toolbarDock: 'top',
   folderColors: {},
+  folderIcons: {},
+  sidebar: { wide: true, tall: false },
   libraryView: 'grid',
   librarySort: 'opened',
 };
@@ -93,6 +104,7 @@ function load(): Settings {
       tool: ALL_TOOLS.includes(saved.tool as ToolId) ? (saved.tool as ToolId) : 'pen',
       toolbarDock: DOCKS.includes(saved.toolbarDock as Dock) ? (saved.toolbarDock as Dock) : 'top',
       presets: { ...DEFAULTS.presets, ...saved.presets },
+      folderColors: Object.fromEntries(Object.entries(saved.folderColors ?? {}).map(([id, c]) => [id, newColor(c)])),
       // Preferência antiga: passa uma vez para o padrão novo, mantendo um tamanho escolhido à mão.
       eraser: saved.eraser?.v === 2 ? { ...DEFAULTS.eraser, ...saved.eraser } : { ...DEFAULTS.eraser, size: saved.eraser && saved.eraser.size !== 9 ? saved.eraser.size : DEFAULTS.eraser.size },
     };

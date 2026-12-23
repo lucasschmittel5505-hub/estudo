@@ -2,7 +2,7 @@
  * PDFs abertos em abas. Só o da frente fica carregado; os outros são apenas o nome e o
  * lugar, para não pesar. As abas continuam lá ao voltar para a biblioteca e ao fechar o app.
  */
-import type { OpenContext, PdfEntry } from './library/LibraryScreen';
+import type { OpenContext, PdfEntry } from './library/model';
 
 export type OpenTab = { entry: PdfEntry; ctx: OpenContext; usedAt?: number };
 
@@ -34,6 +34,11 @@ export function closeTab(tabs: OpenTab[], id: string): { tabs: OpenTab[]; next: 
 export function keepInRoots(tabs: OpenTab[], roots: { id: string }[]): OpenTab[] {
   const left = tabs.filter((t) => !t.ctx.rootId || roots.some((r) => r.id === t.ctx.rootId));
   return left.length === tabs.length ? tabs : left;
+}
+
+/** Um PDF mudou de nome. */
+export function renameTab(tabs: OpenTab[], id: string, name: string): OpenTab[] {
+  return tabs.map((t) => (t.entry.id === id ? { ...t, entry: { ...t.entry, name } } : t));
 }
 
 /** Nomes para as abas. Começo repetido ("Resumo LS - …") sai, para sobrar o que diferencia. */

@@ -2,7 +2,7 @@
 import type { LocalStore } from '../storage/localStore';
 import type { PDFDocumentProxy } from './pdfjs';
 
-const WIDTH = 280;
+const WIDTH = 380;
 
 export async function saveCover(store: LocalStore, fileId: string, doc: PDFDocumentProxy): Promise<void> {
   if (await store.getThumb(fileId)) return;
