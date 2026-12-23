@@ -99,6 +99,11 @@ export default function App() {
     setCurrent(null);
   }, []);
 
+  const home = (lastSave: Promise<unknown>) => {
+    setPlace({ view: 'home' });
+    back(lastSave);
+  };
+
   const switchTo = (tab: OpenTab, lastSave: Promise<unknown>) => {
     void lastSave.finally(() => setRefreshKey((n) => n + 1));
     open(tab.entry, tab.ctx);
@@ -154,6 +159,7 @@ export default function App() {
           entry={current.entry}
           services={services}
           onBack={back}
+          onHome={home}
           onSettings={() => setSettingsOpen(true)}
           tabs={tabs}
           onSwitch={switchTo}

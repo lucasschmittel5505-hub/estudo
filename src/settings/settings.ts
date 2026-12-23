@@ -34,7 +34,8 @@ export type Settings = {
   showStats: boolean;
   tool: ToolId;
   presets: Record<'pen' | 'highlighter', Preset>;
-  eraser: { mode: 'stroke' | 'area'; size: number; highlighterOnly: boolean };
+  /** v: 2 depois do padrão novo (só onde passar, um pouco maior). */
+  eraser: { mode: 'stroke' | 'area'; size: number; highlighterOnly: boolean; v?: 2 };
   customColors: string[];
   toolbarDock: Dock;
   /** Cor escolhida para cada pasta. */
@@ -69,7 +70,7 @@ const DEFAULTS: Settings = {
     pen: { colors: ['#000000', '#1b5fd6', '#e0291f'], widths: [0.8, 1.3, 2.2], color: '#000000', width: 1.3 },
     highlighter: { colors: ['#ffe14d', '#8ff08f', '#8fd0ff', '#ff9fd2'], widths: [], color: '#ffe14d', width: 0 },
   },
-  eraser: { mode: 'stroke', size: 9, highlighterOnly: false },
+  eraser: { mode: 'area', size: 12, highlighterOnly: false, v: 2 },
   customColors: [],
   toolbarDock: 'top',
   folderColors: {},
@@ -92,7 +93,8 @@ function load(): Settings {
       tool: ALL_TOOLS.includes(saved.tool as ToolId) ? (saved.tool as ToolId) : 'pen',
       toolbarDock: DOCKS.includes(saved.toolbarDock as Dock) ? (saved.toolbarDock as Dock) : 'top',
       presets: { ...DEFAULTS.presets, ...saved.presets },
-      eraser: { ...DEFAULTS.eraser, ...saved.eraser },
+      // Preferência antiga: passa uma vez para o padrão novo, mantendo um tamanho escolhido à mão.
+      eraser: saved.eraser?.v === 2 ? { ...DEFAULTS.eraser, ...saved.eraser } : { ...DEFAULTS.eraser, size: saved.eraser && saved.eraser.size !== 9 ? saved.eraser.size : DEFAULTS.eraser.size },
     };
   } catch {
     return DEFAULTS;

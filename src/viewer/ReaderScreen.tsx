@@ -38,6 +38,8 @@ const GAP = 10; // pontos
 const TURN = 60;
 /** Tempo do aviso de PDF protegido. */
 const NOTE_MS = 7000;
+/** O rodapé some depois deste tempo sem rolar nem mexer no zoom. */
+const FOOTER_MS = 2000;
 /** Tempo do botão de voltar ao lugar de antes de um salto. */
 const JUMP_MS = 8000;
 
@@ -57,6 +59,8 @@ type Props = {
   services: Services;
   /** Sair do PDF. Conta como "fechar": salva e envia. */
   onBack: (lastSave: Promise<FlushResult | null>) => void;
+  /** Sair para o início da biblioteca, e não para a pasta de onde veio. */
+  onHome: (lastSave: Promise<FlushResult | null>) => void;
   onSettings: () => void;
   /** Todos os PDFs abertos, este inclusive. */
   tabs: OpenTab[];
@@ -84,7 +88,7 @@ function scrollToView(el: HTMLElement, view: ViewState, layout: Layout, sizes: {
   el.scrollLeft = (view.offsetX ?? 0) * layout.contentW;
 }
 
-export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwitch, onCloseTab }: Props) {
+export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs, onSwitch, onCloseTab }: Props) {
   const { store } = services;
   const settings = useSettings();
   const narrow = useNarrow();
@@ -279,7 +283,20 @@ export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwit
     window.clearTimeout(viewTimer.current);
     viewTimer.current = window.setTimeout(() => void writeViewRef.current(), 400);
   }, []);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const footerTimer = useRef(0);
+  /** Direto no elemento: rolar não redesenha a tela. */
+  const wakeFooter = useCallback(() => {
+    footerRef.current?.classList.add('awake');
+    window.clearTimeout(footerTimer.current);
+    footerTimer.current = window.setTimeout(() => footerRef.current?.classList.remove('awake'), FOOTER_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(footerTimer.current), []);
+  useEffect(() => {
+    if (layout && !immersive) wakeFooter();
+  }, [layout, immersive, wakeFooter]);
   const onScroll = () => {
+    wakeFooter();
     if (scrollRef.current) activity.noteScroll(scrollRef.current.scrollTop);
     updateRange();
     scheduleView();
@@ -384,6 +401,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwit
     return saveAndUpload();
   };
   const goBack = () => onBack(leave());
+  const goHome = () => onHome(leave());
   const switchTo = (tab: OpenTab) => onSwitch(tab, leave());
   const closeTab = (id: string) => onCloseTab(id, id === entry.id ? leave() : undefined);
   const here = tabs.find((t) => t.entry.id === entry.id);
@@ -437,9 +455,10 @@ export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwit
         readOnly={!!readOnly}
         sync={services.sync}
         onBack={goBack}
+        onHome={goHome}
         onMenu={setMenu}
       >
-        <TabStrip tabs={tabs} currentId={entry.id} onSwitch={switchTo} onCloseTab={closeTab} />
+        <TabStrip tabs={tabs} narrow={narrow} currentId={entry.id} onSwitch={switchTo} onCloseTab={closeTab} />
         {here && <OpenOther services={services} current={here} tabs={tabs} onSwitch={switchTo} onLibrary={goBack} />}
       </ReaderTopBar>
 
@@ -515,6 +534,7 @@ export function ReaderScreen({ entry, services, onBack, onSettings, tabs, onSwit
 
           {loaded && (
             <ReaderFooter
+              ref={footerRef}
               currentPage={currentPage}
               pageCount={pageCount}
               zoom={zoom}

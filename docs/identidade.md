@@ -5,7 +5,7 @@ O nome vem da folha de acanto, o ornamento mais conhecido de William Morris. A r
 - **Um só ornamento:** a inicial "A" com o ramo. Aparece no ícone, na tela de entrada e na biblioteca vazia. Na biblioteca em uso e no leitor não há ornamento.
 - **Desenho próprio:** `scripts/make-icons.mjs` gera os ícones e `src/ui/acanto.svg`. O iPad só troca o ícone ao reinstalar o app: se ele mudar, mude também o nome dos arquivos.
 - **Biblioteca** é uma superfície só: cada pasta escolhida é uma região com as subpastas já à vista, sem coluna lateral nem cartões. Recentes e Favoritos são botões no topo. Cada pasta pode ter uma cor, só no desenho dela. **Capas** são a primeira página do PDF, ou uma folha de rosto com o título.
-- **Abas**: na própria faixa do topo, sem segunda barra. A da frente é uma folha; as outras, só o nome. Com um PDF aberto, fica apenas o título. Só o PDF da frente ocupa memória.
+- **Abas**: na própria faixa do topo, sem segunda barra, com o botão de Início antes e o "+" logo depois. A da frente é uma folha; as outras, só o nome. No iPhone, um PDF só aparece como título. Só o PDF da frente ocupa memória.
 
 O nome antigo (Margem) continua nas chaves internas (`margem.settings.v2`) e em anotações já gravadas. Não troque: as preferências se perderiam.
 
@@ -32,5 +32,6 @@ Goudy Bookletter 1911 (licença OFL, 26 KB, em `src/ui/fonts`) no nome, nos tít
 - Animação só em resposta a um toque, até 200 ms, com `transform` e `opacity`. A única contínua é a rodinha, enquanto sincroniza.
 - Alvos de toque de 44 px.
 - **Barra de ferramentas:** solta, encaixa em oito lugares (`src/viewer/dock.ts`) e nunca cobre o rodapé nem a rodinha. Não muda durante o traço.
-- **Rodinha:** verde só com tudo confirmado no Drive. A cor vem sempre com uma forma e um rótulo.
+- **Rodapé do leitor:** aparece ao rolar e some em 2 s, para não cobrir o texto.
+- **Rodinha:** no leitor fica pequena, e só cresce para pedir algo; verde só com tudo confirmado no Drive. A cor vem sempre com uma forma e um rótulo.
 - Frases normais, sem caixa alta e sem emojis. "No Drive" só depois da confirmação do Drive.

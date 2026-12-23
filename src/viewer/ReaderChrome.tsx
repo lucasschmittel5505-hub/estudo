@@ -1,5 +1,5 @@
 /** Partes fixas do leitor: faixa do topo (voltar, abas, menu), barra de ferramentas, sincronização e rodapé. */
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 
 import type { DocumentStore } from '../annotations/documentStore';
 import type { Settings } from '../settings/settings';
@@ -21,16 +21,22 @@ type TopProps = {
   readOnly: boolean;
   sync: SyncStatus;
   onBack: () => void;
+  onHome: () => void;
   onMenu: (a: Anchor) => void;
 };
 
-export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly, sync, onBack, onMenu }: TopProps) {
+export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly, sync, onBack, onHome, onMenu }: TopProps) {
   return (
     <>
       <header className="editor-bar">
         <button className="icon-button" onClick={onBack} aria-label="Voltar para a biblioteca">
           <Icon name="chevron-left" size={24} />
         </button>
+        {!narrow && (
+          <button className="icon-button" onClick={onHome} aria-label="Início">
+            <Icon name="home" size={21} />
+          </button>
+        )}
         {children}
         <button className="icon-button" onClick={(e) => onMenu(anchorOf(e.currentTarget))} aria-label="Mais opções">
           <Icon name="dots" size={22} />
@@ -43,6 +49,8 @@ export function ReaderTopBar({ children, narrow, settings, ink, status, readOnly
 }
 
 type FooterProps = {
+  /** O leitor acende o rodapé ao rolar; parado, ele some e libera o texto. */
+  ref: Ref<HTMLDivElement>;
   currentPage: number;
   pageCount: number;
   zoom: number;
@@ -50,9 +58,9 @@ type FooterProps = {
   onGoto: () => void;
 };
 
-export function ReaderFooter({ currentPage, pageCount, zoom, zoomBy, onGoto }: FooterProps) {
+export function ReaderFooter({ ref, currentPage, pageCount, zoom, zoomBy, onGoto }: FooterProps) {
   return (
-    <div className="desk-footer">
+    <div ref={ref} className="desk-footer">
       <button onClick={onGoto} aria-label={`Página ${currentPage + 1} de ${pageCount}. Ir para outra página`}>
         {currentPage + 1} de {pageCount}
       </button>

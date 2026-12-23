@@ -33,6 +33,28 @@ describe('borracha', () => {
     const a = makeInk(0, { points: line(0, 100, 50) });
     expect(eraseInkArea(a, { x: 50, y: 90 }, 5, nextId)).toBeNull();
   });
+
+  it('por área: corta rente ao círculo, com os pontos juntos ou longe', () => {
+    for (const n of [101, 34, 9, 2]) {
+      const a = makeInk(0, { points: line(0, 100, 50, n) });
+      const [left, right] = eraseInkArea(a, { x: 50.3, y: 50 }, 9, nextId)!;
+      const reach = 9 + a.width / 2;
+      expect(left.points.at(-1)!.x).toBeCloseTo(50.3 - reach, 2);
+      expect(right.points[0].x).toBeCloseTo(50.3 + reach, 2);
+    }
+  });
+
+  it('por área: parada no mesmo lugar, não corta de novo', () => {
+    const a = makeInk(0, { points: line(0, 100, 50, 7) });
+    for (const piece of eraseInkArea(a, { x: 50, y: 50 }, 9, nextId)!) expect(eraseInkArea(piece, { x: 50, y: 50 }, 9, nextId)).toBeNull();
+  });
+
+  it('por área: não deixa farelo entre duas passadas', () => {
+    const a = makeInk(0, { points: line(0, 200, 50, 100) });
+    const once = eraseInkArea(a, { x: 80, y: 50 }, 9, nextId)!;
+    const twice = once.flatMap((p) => eraseInkArea(p, { x: 102, y: 50 }, 9, nextId) ?? [p]);
+    expect(twice).toHaveLength(2);
+  });
 });
 
 /** Liga os vértices com pontos a cada ~1,5 px, com um tremido pequeno de mão. */

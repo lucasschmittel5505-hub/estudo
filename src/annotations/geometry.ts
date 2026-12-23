@@ -91,6 +91,29 @@ export function hitTest(a: Annotation, p: Pt, radius: number): boolean {
   return false;
 }
 
+/** Distância (em pontos) que não conta: um corte já feito não se refaz a cada movimento. */
+const TOUCH = 1e-3;
+
+/** Parte do trecho a-b (de 0 a 1) que fica dentro do círculo, ou null se não passa por ele. */
+function insideCircle(a: Pt, b: Pt, c: Pt, r: number): [number, number] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return null;
+  const mid = ((c.x - a.x) * dx + (c.y - a.y) * dy) / len2;
+  const off2 = (a.x + mid * dx - c.x) ** 2 + (a.y + mid * dy - c.y) ** 2;
+  if (off2 >= r * r) return null;
+  const half = Math.sqrt((r * r - off2) / len2);
+  const t0 = Math.max(0, mid - half);
+  const t1 = Math.min(1, mid + half);
+  return (t1 - t0) * Math.sqrt(len2) > TOUCH ? [t0, t1] : null;
+}
+
+const lengthOf = (pts: Pt[]) => pts.reduce((sum, p, i) => sum + (i ? Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) : 0), 0);
+
+/** Pedaço que sobra menor que isto (em pontos) é farelo: sai junto. */
+const CRUMB = 5;
+
 /**
  * Borracha por área num traço de tinta: tira o que está dentro do círculo e devolve os
  * pedaços que sobraram (cada um vira um traço novo), com a aparência que já tinham.
@@ -101,29 +124,34 @@ export function eraseInkArea(a: InkAnnotation, center: Pt, radius: number, newId
   // Pressão alisada e distância até cada ponto: é delas que sai a espessura.
   const ease: number[] = [];
   const along: number[] = [];
-  // Amostras do caminho: seg é o trecho (até o ponto seg) e t a parte dele; t = 1 é o próprio ponto.
-  const path: { seg: number; t: number; x: number; y: number }[] = [];
+  // Caminho com os cruzamentos exatos com o círculo: seg é o trecho (até o ponto seg) e t a
+  // parte dele; t = 1 é o próprio ponto. keep diz se o lugar fica.
+  const path: { seg: number; t: number; x: number; y: number; keep: boolean }[] = [];
   pts.forEach((p, i) => {
     const q = pts[i - 1] ?? p;
     const d = Math.hypot(p.x - q.x, p.y - q.y);
     ease.push(i ? easePressure(ease[i - 1], p.pressure) : p.pressure);
     along.push(i ? along[i - 1] + d : 0);
-    // Pontos extras nos trechos longos, para a borracha cortar no lugar certo.
-    const steps = Math.floor(d / Math.max(1, radius / 2));
-    for (let k = 1; k < steps; k++) path.push({ seg: i, t: k / steps, x: q.x + ((p.x - q.x) * k) / steps, y: q.y + ((p.y - q.y) * k) / steps });
-    path.push({ seg: i, t: 1, x: p.x, y: p.y });
+    const inside = i ? insideCircle(q, p, center, r) : null;
+    if (inside) {
+      const at = (t: number, keep: boolean) => path.push({ seg: i, t, x: q.x + (p.x - q.x) * t, y: q.y + (p.y - q.y) * t, keep });
+      const [t0, t1] = inside;
+      if (t0 * d > TOUCH) at(t0, true);
+      at((t0 + t1) / 2, false);
+      if ((1 - t1) * d > TOUCH) at(t1, true);
+    }
+    path.push({ seg: i, t: 1, x: p.x, y: p.y, keep: Math.hypot(p.x - center.x, p.y - center.y) > r - TOUCH });
   });
-  const keep = path.map((p) => Math.hypot(p.x - center.x, p.y - center.y) > r);
-  if (keep.every(Boolean)) return null;
+  if (path.every((p) => p.keep)) return null;
 
   const tapered = a.tool !== 'highlighter' && (a.rv ?? 0) >= INK_VERSION;
   const own = tapered ? inkLength(pts) : 0;
   const [before, after] = a.cut ?? [0, 0];
   const out: InkAnnotation[] = [];
   for (let i = 0; i < path.length; i++) {
-    if (!keep[i]) continue;
+    if (!path[i].keep) continue;
     const from = i;
-    while (i + 1 < path.length && keep[i + 1]) i++;
+    while (i + 1 < path.length && path[i + 1].keep) i++;
     if (i === from) continue;
     const [first, last] = [path[from], path[i]];
     // O pedaço começa com a pressão alisada que o traço tinha ali: a espessura segue igual.
@@ -131,6 +159,7 @@ export function eraseInkArea(a: InkAnnotation, center: Pt, radius: number, newId
     const inside = path.slice(from + 1, i + 1).filter((p) => p.t === 1).map((p) => pts[p.seg]);
     const points: InkPoint[] = [start, ...inside];
     if (last.t < 1) points.push({ x: last.x, y: last.y, pressure: pts[last.seg].pressure });
+    if (lengthOf(points) < Math.min(CRUMB, Math.max(a.width * 1.5, radius * 0.4))) continue;
     const piece: InkAnnotation = { ...a, id: newId(), points };
     if (tapered) {
       const length = inkLength(points);

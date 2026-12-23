@@ -1,4 +1,4 @@
-/** Ajustes do app: caneta, uso sem internet, diagnóstico e conta. */
+/** Ajustes do app: caneta, uso sem internet, conta e versão. */
 import { useState } from 'react';
 
 import type { OfflineLibrary } from '../sync/contracts';
@@ -15,6 +15,8 @@ type Props = {
 };
 
 export function SettingsSheet({ onClose, onLogout, offline }: Props) {
+  const [tests, setTests] = useState(0);
+  const { showStats } = useSettings();
   return (
     <Sheet
       title="Ajustes"
@@ -34,9 +36,6 @@ export function SettingsSheet({ onClose, onLogout, offline }: Props) {
 
       {offline && <OfflineSpace offline={offline} />}
 
-      <h3 className="set-head">Diagnóstico</h3>
-      <Switch name="showStats" label="Mostrar fluidez" note="Mostra sobre o PDF a velocidade da tela e da caneta." />
-
       {onLogout && (
         <>
           <h3 className="set-head">Conta</h3>
@@ -53,7 +52,9 @@ export function SettingsSheet({ onClose, onLogout, offline }: Props) {
       )}
 
       <h3 className="set-head">Sobre</h3>
-      <div className="set-row">
+      {(tests >= 5 || showStats) && <Switch name="showStats" label="Mostrar fluidez" note="Mostra sobre o PDF a velocidade da tela e da caneta." />}
+      {/* Cinco toques na versão mostram o medidor, que só serve para investigar lentidão. */}
+      <div className="set-row" onClick={() => setTests((n) => n + 1)}>
         <span>
           Acanto
           <small>{versionLabel(__APP_VERSION__)}</small>

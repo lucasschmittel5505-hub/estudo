@@ -18,7 +18,7 @@ export type TabActions = {
 /** Trocar de PDF remonta o leitor: a fila de abas continua rolada onde estava. */
 let scrolled = 0;
 
-export function TabStrip({ tabs, currentId, onSwitch, onCloseTab }: TabActions) {
+export function TabStrip({ tabs, currentId, onSwitch, onCloseTab, narrow }: TabActions & { narrow: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -28,7 +28,8 @@ export function TabStrip({ tabs, currentId, onSwitch, onCloseTab }: TabActions) 
     el.scrollLeft = Math.min(start, Math.max(scrolled, start + on.offsetWidth - el.clientWidth));
   }, [currentId, tabs.length]);
 
-  if (tabs.length < 2) return <span className="editor-title">{bare(tabs[0]?.entry.name ?? '')}</span>;
+  // No iPhone, um PDF só aparece como título: a faixa é estreita.
+  if (tabs.length < 2 && narrow) return <span className="editor-title">{bare(tabs[0]?.entry.name ?? '')}</span>;
   const short = tabNames(tabs.map((t) => bare(t.entry.name)));
   return (
     <div ref={ref} className="tabs" role="group" aria-label="PDFs abertos" onScroll={(e) => (scrolled = e.currentTarget.scrollLeft)}>
