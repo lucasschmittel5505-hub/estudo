@@ -22,6 +22,7 @@ import { Icon } from '../ui/Icon';
 import { anchorOf, Popover, type Anchor } from '../ui/Popover';
 import { isVertical, useDockDrag } from './dock';
 import { stepHistory } from './history';
+import { useQuietBar } from './useQuietBar';
 import { createPalmGuard } from './palmGuard';
 
 const COLOR_NAMES: Record<string, string> = {
@@ -59,6 +60,7 @@ export const Toolbar = memo(function Toolbar({ settings, ink, narrow }: Props) {
   // Onde a barra inteira não cabe, a cor atual fica na própria ferramenta.
   const compact = narrow || (vertical && low);
   const drag = useDockDrag(dock);
+  useQuietBar(drag.bar);
   const [palmGuard] = useState(() => createPalmGuard());
 
   /** Barra em pé (nas laterais, ou no iPhone com o painel de páginas): as opções abrem ao lado. */

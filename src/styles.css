@@ -798,6 +798,24 @@ input[type='range'] {
   text-anchor: middle;
 }
 
+/* A capa crescendo até virar a página (ui/openCover.ts): abaixo das barras do leitor. */
+.opening-cover {
+  position: fixed;
+  z-index: 20;
+  aspect-ratio: auto;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.opening-cover.night {
+  background: #1e252d;
+}
+
+.opening-cover::after,
+.opening-cover .ribbon {
+  display: none;
+}
+
 /* Fita marcadora: quanto já foi lido */
 .ribbon {
   position: absolute;
@@ -1927,6 +1945,10 @@ input[type='range'] {
   background: var(--raised);
   box-shadow: 0 2px 8px rgba(10, 18, 26, 0.16);
   transition: opacity 0.14s ease-out;
+}
+
+.toolbar[data-quiet] {
+  opacity: 0.3;
 }
 
 .toolbar.vertical {

@@ -5,6 +5,7 @@ import type { LibraryRepository } from '../repo/libraryRepository';
 import { threadOf } from '../settings/settings';
 import type { OfflineFileState } from '../sync/contracts';
 import { Icon } from '../ui/Icon';
+import { openCover } from '../ui/openCover';
 import { anchorOf, Menu, type Anchor, type MenuItem } from '../ui/Popover';
 import { DEVICE, fileState } from '../ui/useSync';
 import { bare, soft, when, type Item, type PdfEntry } from './model';
@@ -61,7 +62,14 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
 
   return (
     <div className={`${list ? 'pdf-row' : 'pdf-card'}${shelf.canOpen(entry.id) ? '' : ' away'}`}>
-      <button className="pdf-open" onClick={() => shelf.open(item)}>
+      <button
+        className="pdf-open"
+        onClick={(e) => {
+          // Primeiro abre; a animação é só um enfeite.
+          shelf.open(item);
+          if (shelf.canOpen(entry.id)) openCover(e.currentTarget.querySelector<HTMLElement>('.cover'), { night: shelf.settings.nightPaper && !entry.book, barOnTop: shelf.settings.toolbarDock.startsWith('top') });
+        }}
+      >
         <span className="cover" style={{ '--thread': threadOf(shelf.settings, entry.parentId) } as CSSProperties}>
           {entry.book ? <NotebookCover color={entry.book} title={name} /> : <Cover repo={shelf.repo} entry={entry} />}
           {!entry.book && !!view?.page && !!view.pageCount && <Ribbon at={view.page / (view.pageCount - 1)} />}

@@ -4,12 +4,12 @@
  * Layout: tudo (páginas, margens, espaços) é medido em pontos do PDF e multiplicado
  * pela escala atual. Assim o zoom é proporcional e a pinça fica precisa.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 
 import type { LibraryEntry } from '../repo/libraryRepository';
 import type { Services } from '../services';
 import { useBackStep } from '../backGesture';
-import { updateSettings, useSettings } from '../settings/settings';
+import { threadOf, updateSettings, useSettings } from '../settings/settings';
 import type { OpenTab } from '../tabs';
 import type { ViewState } from '../storage/localStore';
 import type { FlushResult } from '../sync/saveService';
@@ -116,6 +116,8 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   const [adding, setAdding] = useState(false);
   const [addFailed, setAddFailed] = useState(false);
   const { marked, toggle: toggleMark } = usePageMarks(store, entry.id);
+  /** A última página marcada com um toque: só nela a fita cai. */
+  const [dropped, setDropped] = useState(-1);
   /** Lugar de antes de um salto, enquanto o botão de voltar aparece. */
   const [jump, setJump] = useState<ViewState | null>(null);
   /** PDF cuja última posição já foi lida: antes disso, nada aparece (evita pular da página 1). */
@@ -497,10 +499,13 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
     void (online && !connected ? services.sync.connect() : services.sync.syncNow());
   };
   const isMarked = marked.includes(currentPage);
-  const markPage = () => toggleMark(currentPage);
+  const markPage = () => {
+    setDropped(currentPage);
+    toggleMark(currentPage);
+  };
 
   return (
-    <div className={['reader', narrow && 'narrow', immersive && 'immersive', settings.nightPaper && 'night'].filter(Boolean).join(' ')}>
+    <div className={['reader', narrow && 'narrow', immersive && 'immersive', settings.nightPaper && 'night'].filter(Boolean).join(' ')} style={{ '--thread': threadOf(settings, entry.parentId) } as CSSProperties}>
       <ReaderTopBar
         narrow={narrow}
         settings={settings}
@@ -569,6 +574,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
                       hiddenVersion={hiddenVersion}
                       role={roleOf(index, range)}
                       night={settings.nightPaper}
+                      ribbon={!marked.includes(index) ? undefined : index === dropped ? 'drop' : 'still'}
                     />
                   );
                 })}

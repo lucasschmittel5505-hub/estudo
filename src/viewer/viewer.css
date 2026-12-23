@@ -273,3 +273,27 @@ body:has(.reader) .popover {
   color: #22301f;
   font: inherit;
 }
+
+/* Página marcada: a mesma fita da capa, no canto da folha. */
+.page-ribbon {
+  position: absolute;
+  top: 0;
+  right: 5%;
+  z-index: 6;
+  width: 18px;
+  height: 52px;
+  background: var(--thread);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 9px), 0 100%);
+  pointer-events: none;
+}
+
+.page-ribbon.drop {
+  transform-origin: top;
+  animation: ribbon-drop 0.2s ease-out;
+}
+
+@keyframes ribbon-drop {
+  from {
+    transform: scaleY(0);
+  }
+}

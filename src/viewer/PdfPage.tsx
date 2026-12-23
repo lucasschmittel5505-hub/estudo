@@ -88,6 +88,8 @@ type Props = {
   role: PageRole;
   /** Papel noturno ligado. */
   night: boolean;
+  /** Página marcada: fita no canto. 'drop': acabou de ser marcada, a fita cai. */
+  ribbon?: 'still' | 'drop';
 };
 
 const newId = () => crypto.randomUUID();
@@ -152,7 +154,7 @@ type EraseGesture = { kind: 'erase'; id: number; touch: boolean; at: Pt; batch: 
 /** O que está acontecendo com a caneta agora. */
 type Gesture = PenGesture | HighlightGesture | EraseGesture;
 
-function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersion, role, night }: Props) {
+function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersion, role, night, ribbon }: Props) {
   const cssW = size.width * scale;
   const cssH = size.height * scale;
   const visible = role === 0;
@@ -1198,6 +1200,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         onPointerUp={(e) => onPointerEnd(e, false)}
         onPointerCancel={(e) => onPointerEnd(e, true)}
       />
+      {ribbon && <span className={ribbon === 'drop' ? 'page-ribbon drop' : 'page-ribbon'} />}
       {failed && (
         <button className="page-retry" onClick={retry}>
           Esta página não apareceu. Tentar de novo
