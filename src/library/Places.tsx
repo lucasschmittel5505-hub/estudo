@@ -44,12 +44,12 @@ function Header({ shelf, title, above, below, children }: { shelf: ShelfContext;
 }
 
 /** Caminho até aqui. Num caminho comprido, o meio vira reticências. */
-function Path({ trail, onTrail, single }: { trail: Crumb[]; onTrail: (t: Crumb[]) => void; single?: boolean }) {
+function Path({ trail, onTrail, single, fromHome }: { trail: Crumb[]; onTrail: (t: Crumb[]) => void; single?: boolean; fromHome?: boolean }) {
   const all = [{ name: 'Início', to: [] as Crumb[] }, ...trail.slice(0, -1).map((c, i) => ({ name: c.name, to: trail.slice(0, i + 1) }))];
   // Com uma pasta só no app, ela é o próprio início.
   const steps = single ? all.filter((_, i) => i !== 1) : all;
   // Mesma regra de placeBack.
-  const back = steps[trail.length > 2 ? steps.length - 1 : 0];
+  const back = steps[trail.length === 2 && fromHome ? 0 : steps.length - 1];
   const shown = steps.length > 3 ? [steps[0], null, ...steps.slice(-2)] : steps;
   return (
     <nav className="path" aria-label="Caminho">
@@ -136,10 +136,9 @@ type HomeProps = {
   lastSyncAt: number | null;
   onFolder: (trail: Crumb[]) => void;
   onSettings: () => void;
-  onLogout?: () => void;
 };
 
-export function Home({ shelf, roots, recents, favorites, live, lastSyncAt, onFolder, onSettings, onLogout }: HomeProps) {
+export function Home({ shelf, roots, recents, favorites, live, lastSyncAt, onFolder, onSettings }: HomeProps) {
   const [menu, setMenu] = useState<Anchor | null>(null);
   const [query, setQuery] = useState('');
   const [all, setAll] = useState<Awaited<ReturnType<typeof catalogue>> | null>(null);
@@ -169,7 +168,6 @@ export function Home({ shelf, roots, recents, favorites, live, lastSyncAt, onFol
     'divider',
     ...(roots.length ? [{ label: 'Sincronizar agora', icon: 'refresh', onSelect: shelf.syncNow }] : []),
     { label: 'Ajustes', icon: 'settings', onSelect: onSettings },
-    ...(onLogout ? [{ label: 'Sair da conta', icon: 'exit', onSelect: onLogout }] : []),
   ];
 
   return (
@@ -305,6 +303,7 @@ type FolderProps = {
   connected: boolean;
   /** A pasta escolhida é a única do app. */
   single: boolean;
+  fromHome: boolean;
   trail: Crumb[];
   openedAt: FileRef[];
   onTrail: (t: Crumb[]) => void;
@@ -313,7 +312,7 @@ type FolderProps = {
   lastSyncAt: number | null;
 };
 
-export function FolderView({ shelf, online, connected, single, trail, openedAt, onTrail, onConnect, refreshKey, lastSyncAt }: FolderProps) {
+export function FolderView({ shelf, online, connected, single, fromHome, trail, openedAt, onTrail, onConnect, refreshKey, lastSyncAt }: FolderProps) {
   const here = last(trail);
   const [query, setQuery] = useState('');
   const [reload, setReload] = useState(0);
@@ -331,7 +330,7 @@ export function FolderView({ shelf, online, connected, single, trail, openedAt, 
 
   return (
     <>
-      <Header shelf={shelf} title={here.name} above={<Path trail={trail} onTrail={onTrail} single={single} />} below={<KeepLine shelf={shelf} trail={trail} />}>
+      <Header shelf={shelf} title={here.name} above={<Path trail={trail} onTrail={onTrail} single={single} fromHome={fromHome} />} below={<KeepLine shelf={shelf} trail={trail} />}>
         <Search label="Buscar nesta pasta" value={query} onChange={setQuery} />
         <NewButton shelf={shelf} here={trail} />
         <button className="icon-button" onClick={(e) => setMenu(anchorOf(e.currentTarget))} aria-label="Opções da pasta">

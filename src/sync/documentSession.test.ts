@@ -507,3 +507,13 @@ describe('sem internet', () => {
     await vi.waitFor(async () => expect(await store.getPending('pdf1')).toBeDefined(), { timeout: 900 });
   });
 });
+
+it('trocar de aba antes de o PDF ser lido não o abre à toa na memória', async () => {
+  await opened();
+  const load = vi.spyOn(viewer, 'load');
+  const s = open();
+  s.close();
+  await s.ready;
+  expect(load).not.toHaveBeenCalled();
+  load.mockRestore();
+});

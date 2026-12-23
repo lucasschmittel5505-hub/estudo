@@ -48,7 +48,7 @@ export function Sidebar({ shelf, roots, place, over, onPlace, onSettings, onClos
     const here = trail.length > 0 && (last(trail).id === id || (to.length === 2 && trail[1]?.id === id));
     return (
       <li key={id}>
-        <button className={inner ? 'side-row inner' : 'side-row'} aria-current={here ? 'page' : undefined} onClick={() => go({ view: 'folder', trail: to })}>
+        <button className={inner ? 'side-row inner' : 'side-row'} aria-current={here ? 'page' : undefined} onClick={() => go({ view: 'folder', trail: to, fromHome: single })}>
           <FolderGlyph shelf={shelf} id={id} />
           <span className="ellipsis">{soft(name)}</span>
         </button>

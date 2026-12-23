@@ -66,9 +66,6 @@ export function useDocumentSession(fileId: string, services: Services, beforeSwa
   const state = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getState ?? (() => opening));
   /** Salva no aparelho e envia ao Drive. */
   const saveAndUpload = useCallback(async (): Promise<FlushResult | null> => session?.upload() ?? null, [session]);
-  /** Envia o que falta e busca a versão mais nova do Drive. */
-  const catchUp = useCallback(async () => session?.sync(), [session]);
-
   /** Acrescenta uma folha igual no fim do caderno. */
   const addSheet = useCallback(async () => session?.addSheet(crypto.randomUUID()), [session]);
   /** O PDF com tudo o que está na tela, para compartilhar. */
@@ -77,5 +74,5 @@ export function useDocumentSession(fileId: string, services: Services, beforeSwa
     return session.copy();
   }, [session]);
 
-  return { ...state, saveAndUpload, catchUp, addSheet, copy };
+  return { ...state, saveAndUpload, addSheet, copy };
 }

@@ -159,6 +159,8 @@ export class DocumentSession<Doc> implements OpenSession {
         const pending = await store.getPending(this.id);
         local = { pdf: await repo.open(this.id), pending };
       }
+      // Já trocou de aba: não abre à toa um PDF que pode ter centenas de MB.
+      if (this.closed) return;
       let { pdf } = local;
       let { pending } = local;
       let blocked: string | null = null;

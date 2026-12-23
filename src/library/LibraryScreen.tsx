@@ -30,7 +30,6 @@ type Props = {
   /** Uma pasta ou PDF mudou de nome no Drive. */
   onRenamed: (id: string, name: string) => void;
   onSettings: () => void;
-  onLogout?: () => void;
   /** Muda quando algo foi enviado, para atualizar a tela. */
   refreshKey: number;
   notice: string | null;
@@ -64,7 +63,7 @@ function useSidebar() {
 }
 
 export function LibraryScreen(props: Props) {
-  const { services, place, onPlace, onOpen, onRenamed, onSettings, onLogout, refreshKey, notice, onDismissNotice } = props;
+  const { services, place, onPlace, onOpen, onRenamed, onSettings, refreshKey, notice, onDismissNotice } = props;
   const { repo, store, sync, offline } = services;
   const settings = useSettings();
   const state = useSyncState(sync);
@@ -210,9 +209,8 @@ export function LibraryScreen(props: Props) {
               favorites={favorites}
               live={live}
               lastSyncAt={state.lastSyncAt}
-              onFolder={(trail) => onPlace({ view: 'folder', trail })}
+              onFolder={(trail) => onPlace({ view: 'folder', trail, fromHome: true })}
               onSettings={onSettings}
-              onLogout={onLogout}
             />
           )}
           {place.view === 'recent' && <Collection shelf={shelf} title="Recentes" files={recents} empty="Os PDFs que você abrir aparecem aqui." onBack={home} />}
@@ -226,7 +224,8 @@ export function LibraryScreen(props: Props) {
               single={single}
               trail={place.trail}
               openedAt={recents}
-              onTrail={(trail) => (trail.length ? onPlace({ view: 'folder', trail }) : home())}
+              fromHome={!!place.fromHome}
+              onTrail={(trail) => (trail.length ? onPlace({ view: 'folder', trail, fromHome: place.fromHome && place.trail.length > 1 && trail.length > 1 }) : home())}
               onConnect={connect}
               refreshKey={refreshKey}
               lastSyncAt={state.lastSyncAt}

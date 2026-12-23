@@ -30,6 +30,28 @@ export function useBackStep(fn: Step, active = true) {
   useEffect(() => (active ? pushBackStep(() => latest.current()) : undefined), [active]);
 }
 
+/** Janelas e menus: o gesto de voltar e a tecla Esc fecham o que estiver por cima. */
+export function useDismiss(fn: Step) {
+  const latest = useRef(fn);
+  useEffect(() => {
+    latest.current = fn;
+  });
+  useEffect(() => {
+    const step = () => latest.current();
+    const off = pushBackStep(step);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || steps[steps.length - 1] !== step) return;
+      e.stopImmediatePropagation();
+      step();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      off();
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+}
+
 const EDGE_PX = 30;
 /** Duas travas: a do fim do toque nem sempre conta para o Safari; a do clique conta. */
 const FIRM = 2;

@@ -1052,7 +1052,7 @@ input[type='range'] {
 
 .papers {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   margin: 6px 0 2px;
 }
@@ -1064,7 +1064,7 @@ input[type='range'] {
   padding: 8px 4px 9px;
   border-radius: 8px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .paper[aria-pressed='true'] {
@@ -1162,6 +1162,30 @@ input[type='range'] {
 
   .lib-bar:has(.search:is(:focus-within, .filled)) h1 {
     display: none;
+  }
+
+  /* Na pasta, os botões sobem para a linha do caminho e o nome fica com a largura toda. */
+  .lib-header {
+    position: relative;
+  }
+
+  .lib-above {
+    padding-right: 128px;
+  }
+
+  .lib-above + .lib-bar .lib-actions {
+    position: absolute;
+    top: 0;
+    right: 0;
+  }
+
+  .lib-above + .lib-bar:has(.search:is(:focus-within, .filled)) .lib-actions {
+    left: 0;
+    background: var(--bg);
+  }
+
+  .lib-above + .lib-bar:has(.search:is(:focus-within, .filled)) h1 {
+    display: block;
   }
 
   .lib-bar:has(.search:is(:focus-within, .filled)) .lib-actions,

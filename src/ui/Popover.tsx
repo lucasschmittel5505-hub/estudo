@@ -2,7 +2,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-import { useBackStep } from '../backGesture';
+import { useDismiss } from '../backGesture';
 import { Icon } from './Icon';
 
 export type Anchor = { top: number; bottom: number; left: number; right: number };
@@ -28,7 +28,7 @@ export function Popover({
   /** Abre ao lado (barra em pé), para onde houver mais espaço. */
   side?: boolean;
 }) {
-  useBackStep(onClose);
+  useDismiss(onClose);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 

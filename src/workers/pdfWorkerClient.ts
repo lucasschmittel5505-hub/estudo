@@ -14,6 +14,8 @@ export type WorkerResponse =
 
 /** Sem resposta neste tempo, o worker é dado como travado e recriado. */
 const TIMEOUT_MS = 120_000;
+/** Depois de um PDF deste tamanho o worker é encerrado: o Safari só devolve a memória assim. */
+const HEAVY_BYTES = 40 * 1024 ** 2;
 
 let worker: Worker | null = null;
 let nextId = 1;
@@ -46,6 +48,7 @@ type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
 
 async function call(req: NoId<WorkerRequest>): Promise<Extract<WorkerResponse, { ok: true }>> {
   const id = nextId++;
+  const heavy = 'bytes' in req && req.bytes.byteLength > HEAVY_BYTES;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const watchdog = () => {
     // Com o app em segundo plano o worker também para: isso não é travamento.
@@ -66,6 +69,7 @@ async function call(req: NoId<WorkerRequest>): Promise<Extract<WorkerResponse, {
   } finally {
     clearTimeout(timer);
     waiting.delete(id);
+    if (heavy && !waiting.size) discard('');
   }
 }
 

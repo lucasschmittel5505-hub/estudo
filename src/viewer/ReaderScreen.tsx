@@ -140,7 +140,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   const landOn = useRef<number | null>(null);
   const writeViewRef = useRef<() => Promise<void>>(async () => undefined);
 
-  const { loaded, loadError, status, hiddenVersion, readOnly, saveAndUpload, catchUp, addSheet, copy } = useDocumentSession(entry.id, services, () => writeViewRef.current());
+  const { loaded, loadError, status, hiddenVersion, readOnly, saveAndUpload, addSheet, copy } = useDocumentSession(entry.id, services, () => writeViewRef.current());
 
   // Tamanho disponível.
   useLayoutEffect(() => {
@@ -492,6 +492,10 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
     }
     setAdding(false);
   };
+  const syncNow = () => {
+    const { online, connected } = services.sync.getState();
+    void (online && !connected ? services.sync.connect() : services.sync.syncNow());
+  };
   const isMarked = marked.includes(currentPage);
   const markPage = () => toggleMark(currentPage);
 
@@ -619,8 +623,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
             { label: 'Painel de páginas', icon: 'panel', checked: thumbsOpen, onSelect: () => setThumbsOpen((v) => !v) },
             { label: 'Desenhar com o dedo', icon: 'hand', checked: fingerDraw, onSelect: () => updateSettings({ fingerDraws: !fingerDraw }) },
             'divider',
-            { label: 'Enviar ao Drive agora', icon: 'cloud-up', onSelect: () => void saveAndUpload() },
-            { label: 'Buscar versão mais nova', icon: 'refresh', onSelect: () => void catchUp() },
+            { label: 'Sincronizar agora', icon: 'refresh', onSelect: syncNow },
             { label: 'Ajustes', icon: 'settings', onSelect: onSettings },
           ]}
         />

@@ -183,7 +183,6 @@ export default function App() {
           setPlace((old) => renameInPlace(old, id, name));
         }}
         onSettings={() => setSettingsOpen(true)}
-        onLogout={leave}
         refreshKey={refreshKey}
         notice={notice}
         onDismissNotice={() => setNotice(null)}

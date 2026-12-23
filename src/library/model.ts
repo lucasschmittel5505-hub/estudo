@@ -4,21 +4,22 @@ import type { FileRef, RootFolder } from '../storage/localStore';
 import type { Settings } from '../settings/settings';
 
 export type Crumb = { id: string; name: string };
-export type Place = { view: 'home' } | { view: 'recent' } | { view: 'favorites' } | { view: 'folder'; trail: Crumb[] };
+export type Place = { view: 'home' } | { view: 'recent' } | { view: 'favorites' } | { view: 'folder'; trail: Crumb[]; /** Aberta direto do início (ou da barra lateral, com uma pasta só). */ fromHome?: boolean };
 export type PdfEntry = Extract<LibraryEntry, { kind: 'pdf' }>;
 export type OpenContext = { rootId?: string; path: string[] };
 /** Um PDF com o caminho até ele. */
 export type Item = { entry: PdfEntry; ctx: OpenContext };
 
-/** Um passo atrás. As subpastas já aparecem no início, então delas se volta direto para lá. */
+/** Um passo atrás: sobe uma pasta. As subpastas também aparecem no início; de uma aberta lá, volta para lá. */
 export function placeBack(place: Place): Place {
-  return place.view === 'folder' && place.trail.length > 2 ? { view: 'folder', trail: place.trail.slice(0, -1) } : { view: 'home' };
+  if (place.view !== 'folder' || place.trail.length === 1 || (place.trail.length === 2 && place.fromHome)) return { view: 'home' };
+  return { ...place, trail: place.trail.slice(0, -1) };
 }
 
 /** Uma pasta do caminho mudou de nome. */
 export function renameInPlace(place: Place, id: string, name: string): Place {
   if (place.view !== 'folder' || !place.trail.some((c) => c.id === id && c.name !== name)) return place;
-  return { view: 'folder', trail: place.trail.map((c) => (c.id === id ? { id, name } : c)) };
+  return { ...place, trail: place.trail.map((c) => (c.id === id ? { id, name } : c)) };
 }
 
 const shortDate = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short' });

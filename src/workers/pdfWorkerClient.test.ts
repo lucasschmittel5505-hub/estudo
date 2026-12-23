@@ -47,3 +47,15 @@ it('se o worker travar, desiste depois do tempo limite', async () => {
   expect(workers[0].terminated).toBe(true);
   vi.useRealTimers();
 });
+
+it('depois de um PDF muito grande, devolve a memória; com um pequeno, continua o mesmo', async () => {
+  const answer = (w: Fake) => w.onmessage!({ data: { id: w.posted.at(-1)!.id, ok: true, extracted: [] } });
+  const small = client.extractInWorker(new Uint8Array(1));
+  answer(workers[0]);
+  await small;
+  expect(workers[0].terminated).toBe(false);
+  const big = client.extractInWorker(new Uint8Array(41 * 1024 ** 2));
+  answer(workers[0]);
+  await big;
+  expect(workers[0].terminated).toBe(true);
+});

@@ -148,8 +148,6 @@ export class OfflineManager implements OfflineLibrary {
   private async setPins(pins: Pins) {
     this.pins = pins;
     this.lastScanAt = 0;
-    // Pede ao Safari para não descartar o que está guardado quando faltar espaço.
-    void globalThis.navigator?.storage?.persist?.().catch(() => undefined);
     await this.store.setSetting('offlinePins', pins);
     await this.publish();
     this.wake();

@@ -5,9 +5,12 @@ import { placeBack, renameInPlace, soft } from './model';
 const at = (...ids: string[]) => ({ view: 'folder' as const, trail: ids.map((id) => ({ id, name: id })) });
 
 describe('voltar na biblioteca', () => {
-  it('da pasta e da subpasta, vai ao início; mais fundo, sobe um nível', () => {
+  it('sobe um nível; da subpasta aberta no início, volta para o início', () => {
     expect(placeBack(at('a'))).toEqual({ view: 'home' });
-    expect(placeBack(at('a', 'b'))).toEqual({ view: 'home' });
+    expect(placeBack(at('a', 'b'))).toEqual(at('a'));
+    expect(placeBack({ ...at('a', 'b'), fromHome: true })).toEqual({ view: 'home' });
+    const deep = { ...at('a', 'b', 'c'), fromHome: true };
+    expect(placeBack(placeBack(deep))).toEqual({ view: 'home' });
     expect(placeBack(at('a', 'b', 'c'))).toEqual(at('a', 'b'));
     expect(placeBack({ view: 'recent' })).toEqual({ view: 'home' });
   });
