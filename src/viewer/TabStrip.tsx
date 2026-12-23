@@ -1,8 +1,9 @@
 /** Abas dos PDFs abertos e o botão que abre outro ao lado. */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { bare, byName, toItem } from '../library/model';
 import type { Services } from '../services';
+import { threadOf, useSettings } from '../settings/settings';
 import { tabNames, type OpenTab } from '../tabs';
 import { Icon } from '../ui/Icon';
 import { anchorOf, Popover, type Anchor } from '../ui/Popover';
@@ -20,6 +21,7 @@ let scrolled = 0;
 
 export function TabStrip({ tabs, currentId, onSwitch, onCloseTab, narrow }: TabActions & { narrow: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const settings = useSettings();
   useLayoutEffect(() => {
     const el = ref.current;
     const on = el?.querySelector<HTMLElement>('.tab.on');
@@ -37,7 +39,7 @@ export function TabStrip({ tabs, currentId, onSwitch, onCloseTab, narrow }: TabA
         const on = t.entry.id === currentId;
         const name = bare(t.entry.name);
         return (
-          <div key={t.entry.id} className={on ? 'tab on' : 'tab'}>
+          <div key={t.entry.id} className={on ? 'tab on' : 'tab'} style={{ '--thread': threadOf(settings, t.entry.parentId) } as CSSProperties}>
             <button className="tab-name" aria-current={on || undefined} aria-label={name} onClick={() => !on && onSwitch(t)}>
               <span className="ellipsis">{short[i]}</span>
             </button>

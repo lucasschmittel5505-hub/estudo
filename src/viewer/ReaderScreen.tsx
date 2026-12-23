@@ -500,7 +500,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
   const markPage = () => toggleMark(currentPage);
 
   return (
-    <div className={['reader', narrow && 'narrow', immersive && 'immersive'].filter(Boolean).join(' ')}>
+    <div className={['reader', narrow && 'narrow', immersive && 'immersive', settings.nightPaper && 'night'].filter(Boolean).join(' ')}>
       <ReaderTopBar
         narrow={narrow}
         settings={settings}
@@ -568,6 +568,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
                       ctx={ctx}
                       hiddenVersion={hiddenVersion}
                       role={roleOf(index, range)}
+                      night={settings.nightPaper}
                     />
                   );
                 })}
@@ -621,6 +622,7 @@ export function ReaderScreen({ entry, services, onBack, onHome, onSettings, tabs
                 ]
               : []),
             { label: 'Painel de páginas', icon: 'panel', checked: thumbsOpen, onSelect: () => setThumbsOpen((v) => !v) },
+            { label: 'Papel noturno', icon: 'moon', checked: settings.nightPaper, onSelect: () => updateSettings((s) => ({ nightPaper: !s.nightPaper })) },
             { label: 'Desenhar com o dedo', icon: 'hand', checked: fingerDraw, onSelect: () => updateSettings({ fingerDraws: !fingerDraw }) },
             'divider',
             { label: 'Sincronizar agora', icon: 'refresh', onSelect: syncNow },

@@ -78,8 +78,10 @@ function drawPenOp(ctx: CanvasRenderingContext2D, op: PenOp, toCss: ToCss, scale
   ctx.restore();
 }
 
-export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toCss: ToCss, scale: number) {
-  for (const op of renderOps(a)) {
+/** tint: cor na tela, quando não é a gravada (papel noturno). */
+export function drawAnnotation(ctx: CanvasRenderingContext2D, a: Annotation, toCss: ToCss, scale: number, tint?: string) {
+  for (const plain of renderOps(a)) {
+    const op = tint ? { ...plain, color: tint } : plain;
     if (op.type === 'pen') drawPenOp(ctx, op, toCss, scale);
     else if (op.type === 'text') {
       ctx.save();

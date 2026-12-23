@@ -38,6 +38,16 @@
   box-shadow: var(--page-shadow);
 }
 
+/* Papel noturno (cores em nightPaper.ts). Página ainda sem imagem já nasce escura. */
+.page[data-night],
+.night .page:not([data-drawn]) {
+  background: #1e252d;
+}
+
+.night .thumb-canvas {
+  filter: brightness(0.72);
+}
+
 .page > canvas,
 .page-touch {
   position: absolute;
@@ -65,6 +75,10 @@
 .page.opaque > .page-marks {
   z-index: 1;
   mix-blend-mode: multiply;
+}
+
+.page.opaque[data-night] > .page-marks {
+  mix-blend-mode: screen;
 }
 
 .page > .page-ink {

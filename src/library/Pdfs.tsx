@@ -1,7 +1,8 @@
 /** Os PDFs da biblioteca, em capas ou em lista. */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 
 import type { LibraryRepository } from '../repo/libraryRepository';
+import { threadOf } from '../settings/settings';
 import type { OfflineFileState } from '../sync/contracts';
 import { Icon } from '../ui/Icon';
 import { anchorOf, Menu, type Anchor, type MenuItem } from '../ui/Popover';
@@ -60,7 +61,7 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
   return (
     <div className={`${list ? 'pdf-row' : 'pdf-card'}${shelf.canOpen(entry.id) ? '' : ' away'}`}>
       <button className="pdf-open" onClick={() => shelf.open(item)}>
-        <span className="cover">
+        <span className="cover" style={{ '--thread': threadOf(shelf.settings, entry.parentId) } as CSSProperties}>
           <Cover repo={shelf.repo} entry={entry} />
         </span>
         <span className="caption">

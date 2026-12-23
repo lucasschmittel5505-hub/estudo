@@ -84,8 +84,7 @@ export const Toolbar = memo(function Toolbar({ settings, ink, narrow }: Props) {
             aria-pressed={t === tool}
             aria-label={t === tool ? `${TOOL_NAMES[t]}, abrir opções` : TOOL_NAMES[t]}
           >
-            <Icon name={t} size={24} />
-            {compact && t === tool && preset && <span className="tool-color" style={{ background: preset.color }} />}
+            <Icon name={t} size={24} tip={t === 'eraser' ? undefined : settings.presets[t].color} />
           </button>
         ))}
 

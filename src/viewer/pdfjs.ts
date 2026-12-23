@@ -14,6 +14,7 @@ import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 import { PDFJS_ASSETS } from '../config';
 import { activity } from './activity';
+import { figureBoxes, type Box } from './pageFigures';
 import type { FontWidths } from './textChars';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -77,7 +78,7 @@ export async function renderPage(
   page: PDFPageProxy,
   scale: number,
   signal: AbortSignal,
-  opts: { region?: { x: number; y: number; w: number; h: number }; background?: string } = {},
+  opts: { region?: { x: number; y: number; w: number; h: number }; background?: string; } = {},
 ): Promise<HTMLCanvasElement | null> {
   if (signal.aborted) return null;
   const { region } = opts;
@@ -99,6 +100,7 @@ export async function renderPage(
   try {
     await task.promise;
     keepWidths(page, task);
+    keepFigures(page, task);
     return canvas;
   } catch {
     releaseCanvas(canvas);
@@ -114,6 +116,22 @@ export function releaseCanvas(c: HTMLCanvasElement) {
   c.height = 0;
 }
 
+const figures = new WeakMap<PDFPageProxy, Box[]>();
+/** Onde estão as imagens desta página (só depois de desenhada uma vez). undefined: não deu para saber. */
+export const figuresOf = (page: PDFPageProxy) => figures.get(page);
+
+type Internals = { _internalRenderTask?: { operatorList?: { fnArray: number[]; argsArray: unknown[][] } } };
+
+function keepFigures(page: PDFPageProxy, task: unknown) {
+  if (figures.has(page)) return;
+  try {
+    const list = (task as Internals)._internalRenderTask?.operatorList;
+    if (list) figures.set(page, figureBoxes(list, page.getViewport({ scale: 1 })));
+  } catch {
+    /* sem saber onde estão as imagens, o papel noturno não mexe na página */
+  }
+}
+
 const widthsOf = new WeakMap<PDFPageProxy, FontWidths>();
 export const fontWidths = (page: PDFPageProxy) => widthsOf.get(page);
 
@@ -124,7 +142,7 @@ export const fontWidths = (page: PDFPageProxy) => widthsOf.get(page);
 function keepWidths(page: PDFPageProxy, task: unknown) {
   if (widthsOf.has(page)) return;
   try {
-    const list = (task as { _internalRenderTask?: { operatorList?: { fnArray: number[]; argsArray: unknown[][] } } })._internalRenderTask?.operatorList;
+    const list = (task as Internals)._internalRenderTask?.operatorList;
     if (!list) return;
     const out: FontWidths = new Map();
     let font: Map<string, number> | null = null;

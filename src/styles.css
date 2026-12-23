@@ -735,12 +735,26 @@ input[type='range'] {
 }
 
 .cover {
+  position: relative;
   display: block;
   aspect-ratio: 1 / 1.414;
   overflow: hidden;
   border-radius: 3px;
   background: #fff;
   box-shadow: var(--page-shadow);
+}
+
+/* Fio na cor da pasta: na capa e na aba do mesmo PDF. */
+.cover::after,
+.tab::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 4px;
+  background: var(--thread);
+  pointer-events: none;
 }
 
 .cover img {
@@ -1721,11 +1735,25 @@ input[type='range'] {
 }
 
 .tab {
+  position: relative;
   display: flex;
   flex: 0 1 320px;
   min-width: 172px;
   border-radius: 6px;
   color: var(--muted);
+}
+
+.tab::after {
+  right: 10px;
+  left: 10px;
+  height: 2px;
+  border-radius: 1px;
+  opacity: 0.6;
+}
+
+.tab.on::after {
+  height: 3px;
+  opacity: 1;
 }
 
 .tab.on {
@@ -1957,16 +1985,6 @@ input[type='range'] {
 .tool.on:active {
   background-color: var(--accent);
   color: var(--on-accent);
-}
-
-.tool-color {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
-  width: 13px;
-  height: 13px;
-  border: 2px solid var(--on-accent);
-  border-radius: 50%;
 }
 
 /* Largura fixa: a barra não muda de lugar ao trocar de ferramenta. */

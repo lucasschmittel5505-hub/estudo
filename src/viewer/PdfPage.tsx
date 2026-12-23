@@ -21,6 +21,7 @@ import type { Preset, Settings, ToolId } from '../settings/settings';
 import { activity } from './activity';
 import { drawAnnotation, drawFresh, drawPenGroups, mergeHighlights, penGroupsArea } from './canvasRender';
 import { fadeLeft, HighlightFlow, type Strip } from './highlightFlow';
+import { knownLook, lookOf, nightInk, nightMark, toNight, type NightLook } from './nightPaper';
 import {
   capScale,
   contains,
@@ -85,6 +86,8 @@ type Props = {
   /** Muda quando anotações passam a ser escondidas do pdf.js (redesenha a página). */
   hiddenVersion: number;
   role: PageRole;
+  /** Papel noturno ligado. */
+  night: boolean;
 };
 
 const newId = () => crypto.randomUUID();
@@ -149,7 +152,7 @@ type EraseGesture = { kind: 'erase'; id: number; touch: boolean; at: Pt; batch: 
 /** O que está acontecendo com a caneta agora. */
 type Gesture = PenGesture | HighlightGesture | EraseGesture;
 
-function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersion, role }: Props) {
+function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersion, role, night }: Props) {
   const cssW = size.width * scale;
   const cssH = size.height * scale;
   const visible = role === 0;
@@ -163,7 +166,10 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const tipRef = useRef<HTMLCanvasElement>(null);
   const [page, setPage] = useState<PDFPageProxy | null>(null);
   /** Imagem atual: canvas, pixels por ponto e com quais anotações escondidas. */
-  const image = useRef<{ canvas: HTMLCanvasElement; density: number; version: number; mini: boolean } | null>(null);
+  const image = useRef<{ canvas: HTMLCanvasElement; density: number; version: string; mini: boolean } | null>(null);
+  const version = `${hiddenVersion}${night ? ' noite' : ''}`;
+  /** Como a imagem na tela foi escurecida; null = cores do PDF. As anotações acompanham. */
+  const dusk = useRef<NightLook>(null);
   const detail = useRef<{ canvas: HTMLCanvasElement; area: Area; scale: number } | null>(null);
   const inkArea = useRef<{ area: Area; scale: number } | null>(null);
   const liveArea = useRef<{ area: Area; scale: number } | null>(null);
@@ -253,20 +259,47 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
 
   // ---------------------------------------------------------- imagem da página
 
+  /** Desenha a página (ou uma parte) nas cores que valem agora. */
+  const render = async (p: PDFPageProxy, density: number, signal: AbortSignal, region?: Area): Promise<HTMLCanvasElement | null> => {
+    if (night && region && knownLook(p) === undefined) {
+      // Já abriu com muito zoom: decide por uma versão pequena da página inteira.
+      const small = await renderPage(p, 0.25, signal);
+      if (!small) return null;
+      lookOf(p, small);
+      releaseCanvas(small);
+    }
+    const c = await renderPage(p, density, signal, { region });
+    if (!c || !night) return c;
+    const look = lookOf(p, c);
+    if (!look) return c;
+    const [w, h] = [size.width * density, size.height * density];
+    return toNight(c, look, region && { x: region.x / w, y: region.y / h, w: region.w / w, h: region.h / h });
+  };
+
   const setImage = (canvas: HTMLCanvasElement, density: number, mini = false) => {
     const holder = holderRef.current;
     if (!holder) return releaseCanvas(canvas);
     canvas.className = 'page-image';
+    const look = (night && page && knownLook(page)) || null;
+    const turned = look !== dusk.current;
+    if (turned) dropDetail();
     if (detail.current) punchHole(canvas, detail.current.area, detail.current.scale * size.width, detail.current.scale * size.height);
     const old = image.current?.canvas;
     // Troca só com a nova pronta: nunca aparece a página em branco no meio.
     holder.insertBefore(canvas, holder.firstChild);
     holder.dataset.drawn = '';
-    image.current = { canvas, density, version: hiddenVersion, mini };
+    image.current = { canvas, density, version, mini };
     if (old) {
       old.remove();
       releaseCanvas(old);
     }
+    if (!turned) return;
+    // Papel, traços e grifos trocam de cor no mesmo instante.
+    dusk.current = look;
+    if (look) holder.dataset.night = '';
+    else delete holder.dataset.night;
+    paintInk();
+    paintMarks();
   };
 
   const dropDetail = () => {
@@ -281,13 +314,13 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   useEffect(() => {
     if (!page || failed) return;
     if (!image.current) {
-      const mini = copyMini(doc, `${index}:${hiddenVersion}`);
+      const mini = copyMini(doc, `${index}:${version}`);
       if (mini) setImage(mini, mini.width / size.width, true);
     }
     const now = image.current;
     // Cada nova tentativa pede menos memória.
     const want = capScale(size, scale * screenDensity()) * 0.6 ** tries;
-    const fresh = now && !now.mini && now.version === hiddenVersion;
+    const fresh = now && !now.mini && now.version === version;
     // Com muito zoom, a janela nítida cuida da leitura: a base não precisa ser refeita.
     const enough = needsWindow(size, scale) ? want * 0.5 : want * 0.95;
     if (fresh && now.density >= enough && now.density <= want * 1.7) return;
@@ -306,7 +339,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
             async (signal) => {
               if (image.current) return;
               const density = capScale(size, scale * 0.6);
-              const c = await renderPage(page, density, signal);
+              const c = await render(page, density, signal);
               if (c) setImage(c, density);
             },
           ),
@@ -320,7 +353,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
             return r === 0 ? PRIORITY.sharp : PRIORITY.near + r - 1;
           },
           async (signal) => {
-            const c = await renderPage(page, want, signal);
+            const c = await render(page, want, signal);
             if (!c) return signal.aborted ? undefined : drawFailed();
             setImage(c, want);
             setOpaque(hasOwnBackground(page, c));
@@ -342,7 +375,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       for (const c of cancels) c();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, scale, size, hiddenVersion, tries]);
+  }, [page, scale, size, version, tries]);
 
   // Janela nítida: com muito zoom, a parte à vista na resolução cheia da tela.
   useEffect(() => {
@@ -374,7 +407,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
         () => (activity.isFastScroll() ? null : PRIORITY.detail),
         async (signal) => {
           const d = screenDensity();
-          const c = await renderPage(page, scale * d, signal, { region: { x: area.x * d, y: area.y * d, w: area.w * d, h: area.h * d } });
+          const c = await render(page, scale * d, signal, { x: area.x * d, y: area.y * d, w: area.w * d, h: area.h * d });
           if (!c) return;
           if (!alive || !holderRef.current) return releaseCanvas(c);
           dropDetail();
@@ -396,7 +429,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       cancelJob?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, vp, scale, size, visible, hiddenVersion]);
+  }, [page, vp, scale, size, visible, version]);
 
   // Ao sair da tela, termina o que a caneta fazia. É a limpeza de layout: roda antes de a
   // sessão do PDF fechar, então o traço ainda é gravado.
@@ -435,6 +468,30 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
 
   // ---------------------------------------------------------- anotações
 
+  /**
+   * Desenha tinta na cor que vale na tela. No papel noturno ela inverte com o papel, menos
+   * por cima de uma figura clara, que não inverteu: ali vale a cor de verdade.
+   */
+  const inked = (c2d: CanvasRenderingContext2D, color: string, draw: (tint: string) => void) => {
+    const look = dusk.current;
+    if (!look) return draw(color);
+    const light = look.keep.filter((k) => k.light);
+    if (!light.length) return draw(nightInk(color));
+    const clip = (inside: boolean) => {
+      c2d.save();
+      c2d.beginPath();
+      for (const k of light) c2d.rect(k.x0 * cssW, k.y0 * cssH, (k.x1 - k.x0) * cssW, (k.y1 - k.y0) * cssH);
+      if (!inside) c2d.rect(0, 0, cssW, cssH);
+      c2d.clip(inside ? 'nonzero' : 'evenodd');
+      draw(inside ? color : nightInk(color));
+      c2d.restore();
+    };
+    clip(false);
+    clip(true);
+  };
+  const drawInk = (c2d: CanvasRenderingContext2D, a: Annotation) => inked(c2d, a.color, (tint) => drawAnnotation(c2d, a, toCss, scale, tint));
+  const markColor = (color: string) => (dusk.current ? nightMark(color) : color);
+
   /** Redesenha os traços: a página toda ou só uma região (css). */
   const paintInk = (region?: Bounds) => {
     const list = ink.forPage(index).filter((a) => !isHighlight(a));
@@ -465,7 +522,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
           const b = cssBounds(annotationBounds(a));
           if (b[2] < s.x || b[0] > s.x + s.w || b[3] < s.y || b[1] > s.y + s.h) continue;
         }
-        drawAnnotation(c2d, a, toCss, scale);
+        drawInk(c2d, a);
       }
       c2d.restore();
     }
@@ -513,8 +570,8 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
           return b[2] >= s.x - scale && b[0] <= s.x + s.w + scale && b[3] >= s.y - scale && b[1] <= s.y + s.h + scale;
         })
       : marks;
-    for (const a of mergeHighlights(near)) drawAnnotation(c2d, a, toCss, scale);
-    for (const f of fresh) drawFresh(c2d, f.rects, f.color, f.opacity, toCss);
+    for (const a of mergeHighlights(near)) drawAnnotation(c2d, a, toCss, scale, markColor(a.color));
+    for (const f of fresh) drawFresh(c2d, f.rects, markColor(f.color), f.opacity, toCss);
     c2d.restore();
   };
 
@@ -606,11 +663,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       if (before && before !== list && !added) fadeOut(before.filter((a) => !ink.get(a.id)));
       if (added && inkRef.current && inkRef.current.width > 1) {
         const c2d = prepareLayer(inkRef.current, size, scale, null, false);
-        if (c2d) drawAnnotation(c2d, added, toCss, scale);
+        if (c2d) drawInk(c2d, added);
         const sharp = inkArea.current?.scale === scale ? inkArea.current.area : null;
         if (sharp && inkSharpRef.current) {
           const s2d = prepareLayer(inkSharpRef.current, size, scale, sharp, false);
-          if (s2d) drawAnnotation(s2d, added, toCss, scale);
+          if (s2d) drawInk(s2d, added);
         }
         return;
       }
@@ -697,7 +754,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
   const drawSettled = (g: PenGesture) => {
     const groups = g.shape.settled();
     if (!groups.length) return;
-    drawPenGroups(g.c2d, groups, g.color, toCss, scale);
+    inked(g.c2d, g.color, (tint) => drawPenGroups(g.c2d, groups, tint, toCss, scale));
     markDirty(...penGroupsArea(groups, toCss, scale));
   };
 
@@ -708,7 +765,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     const { pressure } = rest[rest.length - 1] ?? g.css[g.css.length - 1];
     const extra = [...rest.map((p) => ({ ...toPdf(p), pressure: p.pressure })), ...ahead.map((p) => ({ ...toPdf(p), pressure }))];
     const groups = g.shape.rest(extra);
-    drawTip(tipRef.current, g.grid, penGroupsArea(groups, toCss, scale), cssW, cssH, (c2d) => drawPenGroups(c2d, groups, g.color, toCss, scale));
+    drawTip(tipRef.current, g.grid, penGroupsArea(groups, toCss, scale), cssW, cssH, (c2d) => inked(c2d, g.color, (tint) => drawPenGroups(c2d, groups, tint, toCss, scale)));
   };
 
   const lineEnds = (line: NonNullable<PenGesture['line']>): InkPoint[] => [line.from, line.to].map((p) => ({ ...toPdf(p), pressure: line.pressure }));
@@ -734,7 +791,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       });
     } else g.bend = null;
     const groups = shapeGroups(points, g.width);
-    drawPenGroups(g.c2d, groups, g.color, toCss, scale);
+    inked(g.c2d, g.color, (tint) => drawPenGroups(g.c2d, groups, tint, toCss, scale));
     markDirty(...penGroupsArea(groups, toCss, scale));
   };
 
@@ -787,7 +844,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     const list = ghosts.current;
     let area: Bounds | null = null;
     list.forEach(({ a, start }, i) => {
-      drawAnnotation(c2d, a, toCss, scale);
+      drawInk(c2d, a);
       area = union(area, cssBounds(annotationBounds(a)));
       const next = list[i + 1];
       if (next?.start === start) return;

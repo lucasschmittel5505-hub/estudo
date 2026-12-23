@@ -44,6 +44,8 @@ export type Settings = {
   folderIcons: Record<string, string>;
   /** Barra lateral aberta com o iPad deitado e em pé. */
   sidebar: { wide: boolean; tall: boolean };
+  /** Página escura na leitura, só na tela. */
+  nightPaper: boolean;
   libraryView: 'grid' | 'list';
   librarySort: 'opened' | 'name' | 'modified';
 };
@@ -61,6 +63,8 @@ export const FOLDER_PALETTE: [string, string][] = [
 ];
 /** Pasta sem cor escolhida: o verde do app. */
 export const FOLDER_COLOR = '#3b6d57';
+/** Cor da pasta em que o PDF está: o fio na capa e na aba. */
+export const threadOf = (s: Settings, parentId: string) => s.folderColors[parentId] ?? FOLDER_COLOR;
 /** Cores da primeira versão, na mesma ordem. */
 const OLD_FOLDER_COLORS = ['#c4544a', '#cb7430', '#ac8720', '#4a9560', '#358d96', '#4a7ec6', '#8b69b9', '#bb5b89'];
 const newColor = (c: string) => FOLDER_PALETTE[OLD_FOLDER_COLORS.indexOf(c)]?.[0] ?? c;
@@ -85,6 +89,7 @@ const DEFAULTS: Settings = {
   folderColors: {},
   folderIcons: {},
   sidebar: { wide: true, tall: false },
+  nightPaper: false,
   libraryView: 'grid',
   librarySort: 'opened',
 };

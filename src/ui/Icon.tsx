@@ -35,6 +35,7 @@ const PATHS: Record<string, string> = {
   highlighter: 'M14.5 4.5l5 5-7 7-5-5zM7.5 11.5l-3 6 2 2 6-3M4 21h7',
   eraser: 'M8.5 19.5L3.8 14.8a1.5 1.5 0 010-2.1l8.4-8.4a1.5 1.5 0 012.1 0l5.5 5.5a1.5 1.5 0 010 2.1L12 19.5zM8.5 9.5l6 6M12 19.5h8',
   share: 'M12 15V3.8M8.2 7.4L12 3.6l3.8 3.8M8 10.5H5.5v10h13v-10H16',
+  moon: 'M19.5 14.2A8 8 0 019.8 4.5a8 8 0 109.7 9.7z',
   bookmark: 'M7 4h10v16l-5-4.2L7 20z',
   notebook: 'M5.5 3.5h13v17h-13zM9 3.5v17M12 8h3.5',
   text: 'M5 6V4.5h14V6M12 4.5v15M9 19.5h6',
@@ -66,9 +67,15 @@ const PATHS: Record<string, string> = {
   clipboard: 'M8.5 5H6v15.5h12V5h-2.5M8.5 3.5h7V7h-7zM9 11.5h6M9 15.5h4',
 };
 
+/** A ponta das ferramentas, pintada com a cor em uso. */
+const TIPS: Record<string, string> = {
+  pen: 'M5.6 13.7l4.7 4.7L9 19.3 4 20.2l.9-5z',
+  highlighter: 'M7.5 11.5l-3 6 2 2 6-3z',
+};
+
 export type IconName = keyof typeof PATHS;
 
-export function Icon({ name, size = 20, fill }: { name: IconName | string; size?: number; fill?: boolean }) {
+export function Icon({ name, size = 20, fill, tip }: { name: IconName | string; size?: number; fill?: boolean; tip?: string }) {
   return (
     <svg
       width={size}
@@ -81,6 +88,7 @@ export function Icon({ name, size = 20, fill }: { name: IconName | string; size?
       strokeLinejoin="round"
       aria-hidden="true"
     >
+      {tip && <path d={TIPS[name]} fill={tip} stroke="none" />}
       <path d={PATHS[name] ?? ''} />
     </svg>
   );
