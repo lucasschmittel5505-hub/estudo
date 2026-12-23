@@ -876,6 +876,16 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     return [{ key: FREE, a: Math.min(a.x, b.x), b: Math.max(a.x, b.x), live: b.x < a.x ? 'a' : 'b', origin: a.x, rect: freeRect(a.y), px: 1 }];
   };
 
+  /** Grifo fora do texto: uma faixa reta de onde a caneta desceu até onde está. */
+  const freeMark = (g: HighlightGesture): Bounds[] => {
+    const a = toCss(g.from);
+    const b = toCss(g.to);
+    const x0 = Math.min(a.x, b.x);
+    const x1 = Math.max(a.x, b.x);
+    g.finals = new Map<unknown, [number, number]>([[FREE, [x0, x1]]]);
+    return x1 - x0 < 4 ? [] : [freeRect(a.y)(x0, x1)];
+  };
+
   /** A caneta andou: escolhe as palavras e aponta a prévia para onde ela está. */
   const updateHighlight = (g: HighlightGesture, points: Pt[] = [g.to]) => {
     const t = textReady.current;
@@ -884,14 +894,7 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
     for (const p of points) rects = g.tracker?.move(p) ?? null;
     g.to = points[points.length - 1];
     if (rects && g.tracker) g.finals = g.tracker.finals();
-    else {
-      const a = toCss(g.from);
-      const b = toCss(g.to);
-      const x0 = Math.min(a.x, b.x);
-      const x1 = Math.max(a.x, b.x);
-      rects = x1 - x0 < 4 ? [] : [freeRect(a.y)(x0, x1)];
-      g.finals = new Map<unknown, [number, number]>([[FREE, [x0, x1]]]);
-    }
+    else rects = freeMark(g);
     g.rects = rects;
     g.flow.aim(stripsOf(g), performance.now());
     scheduleFlow();
@@ -1038,6 +1041,11 @@ function PdfPageImpl({ doc, index, size, scale, top, left, ink, ctx, hiddenVersi
       paintOverlay();
       hideTip(tipRef.current);
     } else if (g.kind === 'highlight') {
+      // Passou ao lado do texto sem pegar palavra nenhuma: grifa onde passou, em vez de sumir.
+      if (!discard && !g.rects.length) {
+        g.rects = freeMark(g);
+        g.flow.aim(stripsOf(g), performance.now());
+      }
       // Um toque parado não grifa (só arrastar).
       const rects = g.rects.filter((r) => r[2] - r[0] > 1 && r[3] - r[1] > 1);
       const moved = Math.hypot(g.to.x - g.from.x, g.to.y - g.from.y) * scale >= 4;

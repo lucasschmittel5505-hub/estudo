@@ -105,6 +105,14 @@ describe('grifo de uma linha', () => {
     expect(xs(drag([line1, line2], [[20, MID], [146, MID]]))).toEqual([[100, 145]]);
   });
 
+  it('ao lado do texto, afastando-se dele, não é grifo de texto', () => {
+    const at = (from: number, to: number) => new HighlightTracker(build([line1]), { x: from, y: MID }, 7).move({ x: to, y: MID });
+    expect(at(210, 240)).toBeNull(); // nota à mão depois do fim da linha
+    expect(at(90, 75)).toBeNull(); // na margem, para fora
+    expect(at(75, 90)).toEqual([]); // ainda pode chegar ao texto
+    expect(at(190, 240)).not.toBeNull(); // começou dentro da última palavra
+  });
+
   it('passa do fim da linha sem pular para outra', () => {
     expect(xs(drag([line2, item('fim', 100, 676)], [[100, 679], [190, 680]]))).toEqual([[100, 115]]);
   });

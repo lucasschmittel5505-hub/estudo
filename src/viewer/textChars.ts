@@ -411,6 +411,7 @@ export class HighlightTracker {
     return hit && hit.dist <= height(hit.line) / 2 + Math.max(hit.line.size * 0.6, this.reach) ? hit.line : null;
   }
 
+  /** null: não é texto, vale o grifo livre. */
   move(p: Pt): Bounds[] | null {
     if (!this.anchor) {
       // Começou fora do texto: vale a primeira linha que a caneta alcançar.
@@ -441,7 +442,14 @@ export class HighlightTracker {
     }
     this.path = pathBetween(this.text, { line: this.anchor, u: start.u }, { line: this.focus!, u: now.u });
     this.words = selectWords(this.path, this.anchor);
+    if (!this.words.size && this.beside(start.u, now.u)) return null;
     return [...this.words].map(([l, w]) => lineRect(l, w.u0, w.u1));
+  }
+
+  /** A caneta desceu ao lado da linha e se afasta dela: o alvo é outro (uma nota na margem, uma figura). */
+  private beside(from: number, to: number) {
+    const { spans, row } = this.path!;
+    return row && spans.every(({ line }) => (from >= line.u1 && to >= from) || (from <= line.u0 && to <= from));
   }
 
   /** Limites definitivos de cada linha (as mesmas faixas que move devolveu). */
