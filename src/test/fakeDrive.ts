@@ -110,9 +110,13 @@ export class FakeDrive implements DriveClient {
     return meta;
   }
 
-  async createFile(name: string, parentId: string, bytes: Uint8Array) {
+  async createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>) {
     await this.call('create', name);
-    return { ...this.addPdf(`novo-${this.nextId++}`, name, parentId, bytes.slice()) };
+    const id = `novo-${this.nextId++}`;
+    this.addPdf(id, name, parentId, bytes.slice());
+    const e = this.get(id);
+    if (notes) e.meta = { ...e.meta, appProperties: notes };
+    return { ...e.meta };
   }
 
   async createFolder(name: string, parentId: string) {

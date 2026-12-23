@@ -18,6 +18,8 @@ export type DriveFile = {
   parents?: string[];
   size?: string;
   thumbnailLink?: string;
+  /** Anotações do próprio app no arquivo; ninguém mais as vê. */
+  appProperties?: Record<string, string>;
   /** Está na lixeira do Drive. */
   trashed?: boolean;
   /** Versão do conteúdo (só muda quando os bytes mudam). */
@@ -31,8 +33,8 @@ export interface DriveClient {
   download(fileId: string): Promise<Uint8Array>;
   /** Substitui o conteúdo de um PDF existente. O Drive guarda a versão anterior. */
   updateContent(fileId: string, bytes: Uint8Array): Promise<DriveFile>;
-  /** Cria um PDF novo, marcado como criado pelo app. */
-  createFile(name: string, parentId: string, bytes: Uint8Array): Promise<DriveFile>;
+  /** Cria um PDF novo, marcado como criado pelo app. notes: anotações do app sobre ele (appProperties). */
+  createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>): Promise<DriveFile>;
   createFolder(name: string, parentId: string): Promise<DriveFile>;
   /** Muda só o nome ou a cor da pasta (o Drive usa a cor mais próxima da paleta dele). */
   updateLabel(fileId: string, label: { name?: string; folderColorRgb?: string }): Promise<DriveFile>;
@@ -43,7 +45,7 @@ export interface DriveClient {
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const FIELDS = 'id,name,mimeType,modifiedTime,parents,size,thumbnailLink,trashed,headRevisionId';
+const FIELDS = 'id,name,mimeType,modifiedTime,parents,size,thumbnailLink,trashed,headRevisionId,appProperties';
 
 /** Sem resposta neste tempo, desiste (e tenta de novo depois): consultas e transferências de PDF. */
 const QUERY_TIMEOUT_MS = 20_000;
@@ -137,8 +139,8 @@ export class HttpDriveClient implements DriveClient {
     return (await res.json()) as DriveFile;
   }
 
-  async createFile(name: string, parentId: string, bytes: Uint8Array): Promise<DriveFile> {
-    const metadata = { name, parents: [parentId], mimeType: PDF_MIME, appProperties: APP_PROPERTY };
+  async createFile(name: string, parentId: string, bytes: Uint8Array, notes?: Record<string, string>): Promise<DriveFile> {
+    const metadata = { name, parents: [parentId], mimeType: PDF_MIME, appProperties: { ...APP_PROPERTY, ...notes } };
     const boundary = `estudo-${crypto.randomUUID()}`;
     const body = new Blob(
       [

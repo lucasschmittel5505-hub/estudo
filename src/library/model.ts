@@ -45,13 +45,14 @@ export const toRef = ({ entry: e, ctx }: Item): FileRef => ({
   parentId: e.parentId,
   modifiedTime: e.modifiedTime,
   thumbnailLink: e.thumbnailLink,
+  book: e.book,
   size: e.size,
   rootId: ctx.rootId,
   path: ctx.path,
 });
 
 export const toItem = (f: FileRef): Item => ({
-  entry: { kind: 'pdf', id: f.id, name: f.name, parentId: f.parentId, modifiedTime: f.modifiedTime, size: f.size, thumbnailLink: f.thumbnailLink },
+  entry: { kind: 'pdf', id: f.id, name: f.name, parentId: f.parentId, modifiedTime: f.modifiedTime, size: f.size, thumbnailLink: f.thumbnailLink, book: f.book },
   ctx: { rootId: f.rootId, path: f.path ?? [] },
 });
 

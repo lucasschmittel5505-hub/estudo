@@ -14,7 +14,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const res: WorkerResponse = { id: req.id, ok: true, extracted: result };
       self.postMessage(res);
     } else if (req.type === 'page' || req.type === 'notebook') {
-      const bytes = await (req.type === 'page' ? singlePage(req.bytes, req.index) : createNotebook(req.color, req.paper));
+      const bytes = await (req.type === 'page' ? singlePage(req.bytes, req.index) : createNotebook(req.color, req.paper, req.title));
       const res: WorkerResponse = { id: req.id, ok: true, bytes };
       (self as unknown as Worker).postMessage(res, [bytes.buffer]);
     } else {

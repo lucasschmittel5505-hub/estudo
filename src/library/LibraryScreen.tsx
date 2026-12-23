@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
+import { titleImage } from '../notebook/coverTitle';
 import type { Paper } from '../notebook/paper';
 import type { Services } from '../services';
 import { updateSettings, useSettings } from '../settings/settings';
@@ -132,8 +133,8 @@ export function LibraryScreen(props: Props) {
   };
 
   const createNotebook = async (parent: Crumb[], name: string, color: string, paper: Paper) => {
-    const { notebookInWorker } = await import('../workers/pdfWorkerClient');
-    const entry = await repo.createPdf(name, last(parent).id, await notebookInWorker(color, paper));
+    const [{ notebookInWorker }, title] = await Promise.all([import('../workers/pdfWorkerClient'), titleImage(name)]);
+    const entry = await repo.createPdf(name, last(parent).id, await notebookInWorker(color, paper, title), color);
     // Abre já na primeira folha, e não na capa.
     await store.setView(entry.id, { page: 1, zoom: 1, offsetInPage: -0.01, updatedAt: Date.now(), pageCount: 2 }).catch(() => undefined);
     await loadCached(repo, last(parent).id);

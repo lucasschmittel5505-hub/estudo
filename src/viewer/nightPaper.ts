@@ -25,6 +25,8 @@ export type NightLook = { keep: Kept[] } | null;
 export type Sample = { data: Uint8ClampedArray; width: number; height: number };
 
 const DARK_PAGE = 0.42;
+/** Página quase toda de cor média (a capa de um caderno, um slide colorido): também fica. */
+const COLOR_PAGE = 0.64;
 const LIGHT_FIGURE = 0.62;
 /** Tanto de papel claro e sem cor assim, a imagem é uma folha escaneada. */
 const PAPER_SHARE = 0.55;
@@ -51,7 +53,8 @@ export function chooseLook({ data, width, height }: Sample, boxes: Box[]): Night
     }
     return n ? { light: sum / n, paper: paper / n } : { light: 1, paper: 0 };
   };
-  if (measure({ x0: 0, y0: 0, x1: 1, y1: 1 }).light < DARK_PAGE) return null;
+  const whole = measure({ x0: 0, y0: 0, x1: 1, y1: 1 });
+  if (whole.light < DARK_PAGE || (whole.light < COLOR_PAGE && whole.paper < 0.3)) return null;
   const figures = boxes.map((b) => ({ b, ...measure(b), area: (b.x1 - b.x0) * (b.y1 - b.y0) }));
   const sheets = figures.filter((f) => f.paper >= PAPER_SHARE);
   const scanned = sheets.reduce((s, f) => s + f.area, 0) >= SCAN_COVER;

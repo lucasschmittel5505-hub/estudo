@@ -18,7 +18,11 @@ export class SameNameError extends Error {
 
 export type LibraryEntry =
   | { kind: 'folder'; id: string; name: string }
-  | { kind: 'pdf'; id: string; name: string; parentId: string; modifiedTime: string; size?: number; thumbnailLink?: string };
+  | { kind: 'pdf'; id: string; name: string; parentId: string; modifiedTime: string; size?: number; thumbnailLink?: string; /** Caderno: a cor da capa. */ book?: string };
+
+/** Onde a cor da capa fica anotada no arquivo do Drive. */
+const BOOK_KEY = 'acantoCapa';
+const bookOf = (f: DriveFile) => (/^#[0-9a-f]{6}$/i.test(f.appProperties?.[BOOK_KEY] ?? '') ? f.appProperties![BOOK_KEY] : undefined);
 
 export type OpenedPdf = {
   id: string;
@@ -40,6 +44,7 @@ function toEntry(f: DriveFile, parentId: string): LibraryEntry {
     modifiedTime: f.modifiedTime,
     size: f.size ? Number(f.size) : undefined,
     thumbnailLink: f.thumbnailLink,
+    book: bookOf(f),
   };
 }
 
@@ -97,16 +102,16 @@ export class LibraryRepository {
     return { id: made.id, name: made.name };
   }
 
-  /** Grava um PDF novo no Drive, dentro de uma das pastas escolhidas, e já o deixa no aparelho. */
-  async createPdf(wanted: string, parentId: string, bytes: Uint8Array): Promise<Extract<LibraryEntry, { kind: 'pdf' }>> {
+  /** Grava um PDF novo no Drive, dentro de uma das pastas escolhidas, e já o deixa no aparelho. book: cor da capa, se for um caderno. */
+  async createPdf(wanted: string, parentId: string, bytes: Uint8Array, book?: string): Promise<Extract<LibraryEntry, { kind: 'pdf' }>> {
     await this.assertManageable(parentId);
     const name = /\.pdf$/i.test(wanted) ? wanted : `${wanted}.pdf`;
     await this.assertFree(name, parentId, undefined, false);
-    const made = await this.drive.createFile(name, parentId, bytes);
+    const made = await this.drive.createFile(name, parentId, bytes, book ? { [BOOK_KEY]: book } : undefined);
     this.guard.remember(made.id, made.parents ?? [parentId]);
     await this.keep({ id: made.id, name, parentId, modifiedTime: made.modifiedTime, bytes, fromCache: false }, undefined);
     await this.list(parentId).catch(() => undefined);
-    return { kind: 'pdf', id: made.id, name, parentId, modifiedTime: made.modifiedTime, size: bytes.byteLength };
+    return { kind: 'pdf', id: made.id, name, parentId, modifiedTime: made.modifiedTime, size: bytes.byteLength, book };
   }
 
   /** Troca o nome no Drive e em tudo o que o aparelho guarda. PDFs continuam terminando em ".pdf". */

@@ -5,7 +5,7 @@ import { PAPERS, paperMarks, type Paper } from '../notebook/paper';
 import { FOLDER_COLOR, FOLDER_PALETTE } from '../settings/settings';
 import { Sheet } from '../ui/Sheet';
 import { manageMessage } from './Dialogs';
-import { SPRIG } from './sprig';
+import { NotebookCover } from './NotebookCover';
 
 /** Um pedaço da folha no tamanho real dos riscos, para dar para comparar. */
 const SAMPLE = { width: 113.4, height: 85 };
@@ -71,11 +71,9 @@ export function NotebookSheet({ folder, onCreate, onClose }: Props) {
         }}
       >
         <div className="notebook-top">
-          <svg className="notebook-cover" viewBox="0 0 119 168" style={{ color }} aria-hidden="true">
-            <path fill="currentColor" d="M0 0h119v168H0z" />
-            <path className="notebook-spine" d="M0 0h9v168H0z" />
-            <path className="folder-sprig" d={SPRIG} transform="translate(-9 73) scale(1.08)" />
-          </svg>
+          <div className="notebook-cover">
+            <NotebookCover color={color} title={clean} />
+          </div>
           <div className="notebook-fields">
             <input
               className="field"

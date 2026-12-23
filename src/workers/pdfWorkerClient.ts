@@ -6,7 +6,7 @@ export type WorkerRequest =
   | { id: number; type: 'extract'; bytes: Uint8Array }
   | { id: number; type: 'apply'; bytes: Uint8Array; upserts: Annotation[]; deletes: DeleteRef[]; sheets?: string[] }
   | { id: number; type: 'page'; bytes: Uint8Array; index: number }
-  | { id: number; type: 'notebook'; color: string; paper: Paper };
+  | { id: number; type: 'notebook'; color: string; paper: Paper; title: Uint8Array | null };
 
 export type WorkerResponse =
   | { id: number; ok: true; extracted?: ExtractedAnnotation[]; bytes?: Uint8Array; pageCount?: number; missing?: number }
@@ -89,6 +89,6 @@ export async function pageInWorker(bytes: Uint8Array, index: number): Promise<Ui
   return (await call({ type: 'page', bytes, index })).bytes!;
 }
 
-export async function notebookInWorker(color: string, paper: Paper): Promise<Uint8Array> {
-  return (await call({ type: 'notebook', color, paper })).bytes!;
+export async function notebookInWorker(color: string, paper: Paper, title: Uint8Array | null): Promise<Uint8Array> {
+  return (await call({ type: 'notebook', color, paper, title })).bytes!;
 }

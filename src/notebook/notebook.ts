@@ -8,6 +8,7 @@ import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString, type PDFPage } 
 
 import { hexToRgb } from '../annotations/model';
 import { SPRIG } from '../library/sprig';
+import { BANDS, COVER, COVER_SPRIG, LABEL, LABEL_PAPER, SPINE } from './cover';
 import { asPaper, PAGE, PAPER_KEY, paperMarks, type Paper } from './paper';
 
 const PAPER = PDFName.of(PAPER_KEY);
@@ -50,25 +51,37 @@ export function addSheets(doc: PDFDocument, ids: string[]): void {
   for (const id of ids) if (!there.has(id)) addSheet(doc, paper, id);
 }
 
-/** Caderno novo: a capa e a primeira folha. */
-export async function createNotebook(color: string, paper: Paper): Promise<Uint8Array> {
+/** Caderno novo: a capa e a primeira folha. title: a etiqueta escrita, em PNG (sem ela, sai em branco). */
+export async function createNotebook(color: string, paper: Paper, title: Uint8Array | null = null): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setCreator('Acanto');
   info(doc).set(PAPER, PDFString.of(paper));
 
   const cover = doc.addPage([PAGE.width, PAGE.height]);
-  const [r, g, b] = hexToRgb(color);
-  const rgb = (k: number, white = 0) => [r, g, b].map((c) => n(c * k + white)).join(' ');
-  // O raminho entra pela borda direita; no PDF, o eixo vertical é de baixo para cima.
-  const s = 5.4;
+  const label = title && (await doc.embedPng(title));
+  if (label) cover.node.setXObject(PDFName.of('Etiqueta'), label.ref);
+  const cloth = hexToRgb(color);
+  const paperRgb = hexToRgb(LABEL_PAPER);
+  /** O pano misturado com preto (to = 0) ou com a cor da etiqueta. */
+  const mix = (k: number, to: ArrayLike<number> | 0) => cloth.map((c, i) => n(c * (1 - k) + (to ? to[i] * k : 0))).join(' ');
+  const { x, y, w, h, rule } = LABEL;
   draw(
     cover,
     [
-      `${rgb(1)} rg 0 0 ${n(PAGE.width)} ${n(PAGE.height)} re f`,
-      `${rgb(0.75)} rg 0 0 44 ${n(PAGE.height)} re f`,
-      `q ${rgb(0.75, 0.25)} rg ${s} 0 0 ${-s} ${n(PAGE.width - 118.6 * s)} ${n(84 * s + 24)} cm`,
+      // Medidas de cover.ts, com o eixo vertical de cima para baixo, como na tela.
+      `q ${PAGE.width / COVER.width} 0 0 ${-PAGE.height / COVER.height} 0 ${n(PAGE.height)} cm`,
+      `${mix(0, 0)} rg 0 0 ${COVER.width} ${COVER.height} re f`,
+      `${mix(0.25, 0)} rg 0 0 ${SPINE} ${COVER.height} re f`,
+      `${mix(0.3, paperRgb)} RG 0.5 w`,
+      ...BANDS.flatMap((b) => [b, b + 3]).map((b) => `0 ${b} m ${SPINE} ${b} l`),
+      'S',
+      `q ${mix(0.2, paperRgb)} rg ${COVER_SPRIG.scale} 0 0 ${COVER_SPRIG.scale} ${COVER_SPRIG.x} ${COVER_SPRIG.y} cm`,
       svgToPdf(SPRIG),
       'f Q',
+      `${paperRgb.map(n).join(' ')} rg ${x} ${y} ${w} ${h} re f`,
+      ...(label ? [`q ${w} 0 0 ${-h} ${x} ${y + h} cm /Etiqueta Do Q`] : []),
+      `${mix(0, 0)} RG 0.5 w ${x + rule} ${y + rule} ${w - 2 * rule} ${h - 2 * rule} re S`,
+      'Q',
     ].join('\n'),
   );
   addSheet(doc, paper, 'primeira');

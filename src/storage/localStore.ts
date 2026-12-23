@@ -29,6 +29,8 @@ export type FileRef = {
   parentId: string;
   modifiedTime: string;
   thumbnailLink?: string;
+  /** Caderno: a cor da capa. */
+  book?: string;
   size?: number;
   openedAt?: number;
   /** Pasta escolhida (do app) onde o PDF está: dá a cor da lombada. */

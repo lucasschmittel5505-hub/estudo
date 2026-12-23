@@ -84,6 +84,7 @@ export default function App() {
         parentId: entry.parentId,
         modifiedTime: entry.modifiedTime,
         thumbnailLink: entry.thumbnailLink,
+        book: entry.book,
         size: entry.size,
         rootId: ctx.rootId,
         path: ctx.path,

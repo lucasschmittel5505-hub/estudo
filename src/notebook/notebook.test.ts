@@ -64,6 +64,23 @@ it('nasce como PDF comum na pasta, com capa e uma folha, e já abre sem internet
   expect((await store.getCachedFile(id))?.modifiedTime).toBe(drive.files.get(id)!.meta.modifiedTime);
 });
 
+it('a cor da capa fica anotada no Drive e volta na lista, também depois de renomear', async () => {
+  const made = await repo.createPdf('Neuro', 'raiz', await createNotebook('#a94a48', 'branco'), '#a94a48');
+  expect(made.book).toBe('#a94a48');
+  await repo.rename(made, 'Neurologia');
+  expect(await repo.list('raiz')).toContainEqual(expect.objectContaining({ id: made.id, name: 'Neurologia.pdf', book: '#a94a48' }));
+  // PDF comum não vira caderno.
+  drive.addPdf('comum', 'Comum.pdf', 'raiz', await makePdf());
+  expect((await repo.list('raiz')).find((e) => e.id === 'comum')).toMatchObject({ book: undefined });
+});
+
+it('a etiqueta escrita entra na capa', async () => {
+  const dot = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+  const bytes = await createNotebook('#3b6d57', 'branco', dot);
+  expect(await pagesOf(bytes)).toBe(2);
+  expect(bytes.length).toBeGreaterThan((await createNotebook('#3b6d57', 'branco')).length);
+});
+
 it('não cria com nome repetido nem fora das pastas escolhidas', async () => {
   const bytes = await createNotebook('#3b6d57', 'branco');
   await expect(repo.createPdf('cardio', 'raiz', bytes)).rejects.toThrow(SameNameError);

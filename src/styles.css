@@ -765,6 +765,49 @@ input[type='range'] {
   object-position: top;
 }
 
+/* Caderno: pano tingido, lombada com nervos, ramo gravado e etiqueta (medidas em notebook/cover.ts) */
+.book {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.book-spine {
+  fill: rgb(0 0 0 / 25%);
+}
+
+.book-bands {
+  stroke: #f6efdc;
+  stroke-opacity: 0.3;
+  stroke-width: 0.5;
+}
+
+.book-label {
+  fill: #f6efdc;
+}
+
+.book-rule {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 0.5;
+}
+
+.book-title {
+  fill: #2c2a24;
+  font-family: 'Goudy Bookletter 1911', Georgia, serif;
+  text-anchor: middle;
+}
+
+/* Fita marcadora: quanto já foi lido */
+.ribbon {
+  position: absolute;
+  top: 0;
+  right: 11%;
+  width: max(4px, 6.5%);
+  background: var(--thread);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 7px), 0 100%);
+}
+
 .blank-page {
   display: block;
   fill: #23503f;
@@ -1042,12 +1085,10 @@ input[type='range'] {
 
 .notebook-cover {
   flex: none;
-  width: 104px;
-  border-radius: 3px 7px 7px 3px;
-}
-
-.notebook-spine {
-  fill: rgb(0 0 0 / 25%);
+  width: 128px;
+  aspect-ratio: 119 / 168.4;
+  overflow: hidden;
+  border-radius: 3px 6px 6px 3px;
 }
 
 .notebook-fields {

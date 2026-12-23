@@ -8,6 +8,7 @@ import { Icon } from '../ui/Icon';
 import { anchorOf, Menu, type Anchor, type MenuItem } from '../ui/Popover';
 import { DEVICE, fileState } from '../ui/useSync';
 import { bare, soft, when, type Item, type PdfEntry } from './model';
+import { NotebookCover } from './NotebookCover';
 import type { ShelfContext } from './shelf';
 import { SPRIG } from './sprig';
 
@@ -62,7 +63,8 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
     <div className={`${list ? 'pdf-row' : 'pdf-card'}${shelf.canOpen(entry.id) ? '' : ' away'}`}>
       <button className="pdf-open" onClick={() => shelf.open(item)}>
         <span className="cover" style={{ '--thread': threadOf(shelf.settings, entry.parentId) } as CSSProperties}>
-          <Cover repo={shelf.repo} entry={entry} />
+          {entry.book ? <NotebookCover color={entry.book} title={name} /> : <Cover repo={shelf.repo} entry={entry} />}
+          {!entry.book && !!view?.page && !!view.pageCount && <Ribbon at={view.page / (view.pageCount - 1)} />}
         </span>
         <span className="caption">
           <span className="pdf-name">{soft(name)}</span>
@@ -84,6 +86,9 @@ function PdfItem({ shelf, item, list }: { shelf: ShelfContext; item: Item; list?
     </div>
   );
 }
+
+/** Fita marcadora: desce pela capa conforme a leitura e encontra o fio da pasta no fim. */
+const Ribbon = ({ at }: { at: number }) => <span className="ribbon" style={{ height: `${Math.round(12 + 88 * Math.min(1, at))}%` }} />;
 
 /**
  * A capa é a primeira página: a guardada no aparelho, ou a do Drive (cujo endereço

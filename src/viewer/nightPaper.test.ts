@@ -27,6 +27,10 @@ describe('papel noturno: o que fica como é', () => {
     expect(chooseLook(sample([20, 30, 60]), [])).toBeNull();
   });
 
+  it('capa colorida de caderno, com a etiqueta clara, não muda', () => {
+    for (const cloth of [[151, 121, 31], [79, 127, 69], [181, 100, 47]] as Rgb[]) expect(chooseLook(sample(cloth, [{ at: [0.23, 0.13, 0.85, 0.4], color: [246, 239, 220] }]), [])).toBeNull();
+  });
+
   it('radiografia no meio do texto fica como é', () => {
     const at: [number, number, number, number] = [0.2, 0.2, 0.7, 0.6];
     expect(chooseLook(sample(WHITE, [{ at, color: [30, 30, 30] }]), [box(...at)])).toEqual({ keep: [{ ...box(...at), light: false }] });
